@@ -21,7 +21,7 @@ public sealed class FeedReader(SafePublicFetcher fetcher, AppDatabase database, 
         {
             var route = feed["fetch_route"] == "default" ? HomeFeedRoute.DefaultRoute(database) : feed["fetch_route"];
             var selectedHomeRoute = route == "home"
-                ? homeRoute ?? throw new InvalidOperationException("Home exit node is not configured.")
+                ? homeRoute ?? throw new InvalidOperationException("Tailscale Exit Node is not configured.")
                 : null;
             if (feed.GetValueOrDefault("source_type") == "github")
             {

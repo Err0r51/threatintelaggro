@@ -39,17 +39,26 @@ public class FeedsModel(AppDatabase database, FeedReader reader, ManualJobs? job
         Load();
     }
 
-    public IActionResult OnPostAdd()
+    public async Task<IActionResult> OnPostAddAsync(string? fetchRoute, CancellationToken cancellationToken)
     {
         Title = Title.Trim(); FeedUrl = FeedUrl.Trim();
         if (Title.Length is < 2 or > 100 || !Uri.TryCreate(FeedUrl, UriKind.Absolute, out var uri) || uri.Scheme is not ("https" or "http") || !string.IsNullOrEmpty(uri.UserInfo))
         {
             ModelState.AddModelError("", "Enter a feed name and a valid public HTTP or HTTPS URL."); NormalizeFilters(); Load(); return Page();
         }
+        var route = fetchRoute ?? "default";
+        if (!IsValidFetchRoute(route))
+        {
+            ModelState.AddModelError("", "Select a valid network route."); NormalizeFilters(); Load(); return Page();
+        }
+        if (RequiresUnavailableTailscaleRoute(route) && !await CheckHomeRouteAsync(cancellationToken))
+        {
+            ModelState.AddModelError("", "The Tailscale Exit Node is unavailable. Check the Tailscale sidecar and proxy."); NormalizeFilters(); Load(); return Page();
+        }
         if (!new[] { 3, 6, 12, 24 }.Contains(IntervalHours)) IntervalHours = 6;
         try
         {
-            database.Execute("INSERT INTO feeds(title,url,interval_hours,enabled,ioc_auto_approve,created_utc,fetch_route) VALUES(?,?,?,?,?,?,'default')", Title, uri.ToString(), IntervalHours, 1, IocAutoApprove, DateTimeOffset.UtcNow.ToString("O"));
+            database.Execute("INSERT INTO feeds(title,url,interval_hours,enabled,ioc_auto_approve,created_utc,fetch_route) VALUES(?,?,?,?,?,?,?)", Title, uri.ToString(), IntervalHours, 1, IocAutoApprove, DateTimeOffset.UtcNow.ToString("O"), route);
             Notice = "Feed added. Its first poll starts shortly.";
             return RedirectToCurrentView();
         }
@@ -59,7 +68,7 @@ public class FeedsModel(AppDatabase database, FeedReader reader, ManualJobs? job
         }
     }
 
-    public IActionResult OnPostAddGitHubRepository()
+    public async Task<IActionResult> OnPostAddGitHubRepositoryAsync(string? fetchRoute, CancellationToken cancellationToken)
     {
         GitHubRepositoryUrl = GitHubRepositoryUrl.Trim();
         if (!TryNormalizeGitHubRepository(GitHubRepositoryUrl, out var repositoryUrl))
@@ -67,13 +76,24 @@ public class FeedsModel(AppDatabase database, FeedReader reader, ManualJobs? job
             Notice = "Enter a public GitHub repository URL such as https://github.com/owner/repository.";
             return RedirectToCurrentView();
         }
+        var route = fetchRoute ?? "default";
+        if (!IsValidFetchRoute(route))
+        {
+            Notice = "Select a valid network route.";
+            return RedirectToCurrentView();
+        }
+        if (RequiresUnavailableTailscaleRoute(route) && !await CheckHomeRouteAsync(cancellationToken))
+        {
+            Notice = "The Tailscale Exit Node is unavailable. Check the Tailscale sidecar and proxy.";
+            return RedirectToCurrentView();
+        }
         if (!new[] { 3, 6, 12, 24 }.Contains(IntervalHours)) IntervalHours = 6;
         var repository = new Uri(repositoryUrl).AbsolutePath.Trim('/');
         var title = $"GitHub · {repository}";
         try
         {
-            database.Execute("INSERT INTO feeds(title,url,interval_hours,enabled,ioc_auto_approve,source_type,created_utc,fetch_route) VALUES(?,?,?,?,0,'github',?,'default')",
-                title, repositoryUrl, IntervalHours, 1, DateTimeOffset.UtcNow.ToString("O"));
+            database.Execute("INSERT INTO feeds(title,url,interval_hours,enabled,ioc_auto_approve,source_type,created_utc,fetch_route) VALUES(?,?,?,?,0,'github',?,?)",
+                title, repositoryUrl, IntervalHours, 1, DateTimeOffset.UtcNow.ToString("O"), route);
             Notice = "GitHub repository added. Its first advisory poll starts shortly.";
             return RedirectToCurrentView();
         }
@@ -118,7 +138,7 @@ public class FeedsModel(AppDatabase database, FeedReader reader, ManualJobs? job
         }
         var previousRoute = current?.GetValueOrDefault("fetch_route") ?? "default";
         var route = fetchRoute ?? previousRoute;
-        if (route is not ("default" or "direct" or "home"))
+        if (!IsValidFetchRoute(route))
         {
             Notice = "Select a valid feed route.";
             return RedirectToCurrentView();
@@ -126,7 +146,7 @@ public class FeedsModel(AppDatabase database, FeedReader reader, ManualJobs? job
         if (route != previousRoute && (route == "home" || route == "default" && DefaultFetchRoute == "home") &&
             !await CheckHomeRouteAsync(cancellationToken))
         {
-            Notice = "The home exit node is unavailable. Check the Tailscale sidecar and proxy.";
+            Notice = "The Tailscale Exit Node is unavailable. Check the Tailscale sidecar and proxy.";
             return RedirectToCurrentView();
         }
         try { database.Execute("UPDATE feeds SET title=?,url=?,interval_hours=?,ioc_auto_approve=?,fetch_route=?,last_checked_utc=NULL WHERE id=?", title, isGitHub ? url : uri!.ToString(), intervalHours, iocAutoApprove, route, id); }
@@ -137,6 +157,11 @@ public class FeedsModel(AppDatabase database, FeedReader reader, ManualJobs? job
                 IocIndex.ApproveArticle(database, long.Parse(article["id"]!), article["analysis_json"]);
         Notice = "Feed updated."; return RedirectToCurrentView();
     }
+
+    private static bool IsValidFetchRoute(string route) => route is "default" or "direct" or "home";
+
+    private bool RequiresUnavailableTailscaleRoute(string route) =>
+        route == "home" || route == "default" && DefaultFetchRoute == "home";
 
     public IActionResult OnPostRemove(long id)
     {

@@ -48,18 +48,18 @@ public sealed class HomeFeedRoute : IDisposable
 
     public Task<byte[]> GetAsync(string url, int maxBytes, TimeSpan timeout, CancellationToken cancellationToken)
     {
-        var fetcher = _fetcher ?? throw new InvalidOperationException("Home exit node is not configured.");
+        var fetcher = _fetcher ?? throw new InvalidOperationException("Tailscale Exit Node is not configured.");
         return FetchAsync();
 
         async Task<byte[]> FetchAsync()
         {
             try { return await fetcher.GetAsync(url, maxBytes, timeout, cancellationToken); }
-            catch (TimeoutException e) { throw new TimeoutException("Home exit node fetch timed out.", e); }
+            catch (TimeoutException e) { throw new TimeoutException("Tailscale Exit Node fetch timed out.", e); }
         }
     }
 
     public GitHubAdvisoryReader CreateGitHubReader() =>
-        new(_githubClient ?? throw new InvalidOperationException("Home exit node is not configured."));
+        new(_githubClient ?? throw new InvalidOperationException("Tailscale Exit Node is not configured."));
 
     private SocketsHttpHandler CreateHandler() => new()
     {
@@ -83,7 +83,7 @@ public sealed class HomeFeedRoute : IDisposable
             }
             catch (Exception e) when (e is not OperationCanceledException)
             {
-                throw new HttpRequestException($"Home exit node fetch failed. {e.Message}", e);
+                throw new HttpRequestException($"Tailscale Exit Node fetch failed. {e.Message}", e);
             }
         }
     };

@@ -71,7 +71,7 @@ public sealed class SettingsModel(AppDatabase database, AiModelSettingsService a
         }
         if (route == "home" && !await CheckHomeRouteAsync(cancellationToken))
         {
-            Notice = "The home exit node is unavailable. Check the Tailscale sidecar and proxy.";
+            Notice = "The Tailscale Exit Node is unavailable. Check the Tailscale sidecar and proxy.";
             return RedirectToPage();
         }
         IocExclusionSettings.Set(database, HomeFeedRoute.DefaultSetting, route);
