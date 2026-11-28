@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using System.Reflection;
+using System.Xml.Linq;
 using Microsoft.Extensions.Configuration;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -871,6 +872,48 @@ public sealed class MediumFindingsTests
     private sealed class StaticResponseHandler(Func<HttpRequestMessage, HttpResponseMessage> response) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) => Task.FromResult(response(request));
+    }
+
+    [Fact]
+    public void OpmlExportIncludesAllRssAndAtomFeedsAndOmitsGitHubSources()
+    {
+        using var fixture = DatabaseFixture.Create();
+        var db = fixture.Database;
+        db.Execute("INSERT INTO feeds(title,url,source_type,enabled,created_utc) VALUES(?,?,?,?,?)",
+            "Paused & Research", "https://example.test/feed?a=1&b=2", "rss", 0, DateTimeOffset.UtcNow.ToString("O"));
+        db.Execute("INSERT INTO feeds(title,url,source_type,enabled,created_utc) VALUES(?,?,?,?,?)",
+            "Atom <Signals>", "https://atom.example.test/updates", "atom", 1, DateTimeOffset.UtcNow.ToString("O"));
+        db.Execute("INSERT INTO feeds(title,url,source_type,enabled,created_utc) VALUES(?,?,?,?,?)",
+            "GitHub repository", "https://github.com/owner/repository", "github", 1, DateTimeOffset.UtcNow.ToString("O"));
+
+        var result = Assert.IsType<FileContentResult>(new FeedsModel(db, null!).OnGetExportOpml());
+        var document = XDocument.Load(new MemoryStream(result.FileContents));
+        var outlines = document.Root!.Element("body")!.Elements("outline").ToArray();
+
+        Assert.Equal("text/x-opml; charset=utf-8", result.ContentType);
+        Assert.Equal("threat-intel-aggro-feeds.opml", result.FileDownloadName);
+        Assert.Equal("2.0", (string?)document.Root.Attribute("version"));
+        Assert.Equal(2, outlines.Length);
+        Assert.Contains(outlines, outline => (string?)outline.Attribute("title") == "Paused & Research" &&
+            (string?)outline.Attribute("xmlUrl") == "https://example.test/feed?a=1&b=2" &&
+            (string?)outline.Attribute("type") == "rss");
+        Assert.Contains(outlines, outline => (string?)outline.Attribute("title") == "Atom <Signals>" &&
+            (string?)outline.Attribute("xmlUrl") == "https://atom.example.test/updates");
+        Assert.DoesNotContain(outlines, outline => ((string?)outline.Attribute("title"))?.Contains("GitHub", StringComparison.Ordinal) == true);
+    }
+
+    [Fact]
+    public void OpmlExportReturnsValidDocumentWhenNoRssOrAtomFeedsExist()
+    {
+        using var fixture = DatabaseFixture.Create();
+        fixture.Database.Execute("INSERT INTO feeds(title,url,source_type,created_utc) VALUES(?,?,?,?)",
+            "GitHub repository", "https://github.com/owner/repository", "github", DateTimeOffset.UtcNow.ToString("O"));
+
+        var result = Assert.IsType<FileContentResult>(new FeedsModel(fixture.Database, null!).OnGetExportOpml());
+        var document = XDocument.Load(new MemoryStream(result.FileContents));
+
+        Assert.Empty(document.Root!.Element("body")!.Elements("outline"));
+        Assert.Equal("Threat Intel Aggro Feeds", (string?)document.Root.Element("head")!.Element("title"));
     }
 
     private sealed class DatabaseFixture(string directory, AppDatabase database) : IDisposable

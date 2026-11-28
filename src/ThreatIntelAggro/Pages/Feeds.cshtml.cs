@@ -39,6 +39,26 @@ public class FeedsModel(AppDatabase database, FeedReader reader, ManualJobs? job
         Load();
     }
 
+    public IActionResult OnGetExportOpml()
+    {
+        var outlines = database.Query("SELECT title,url FROM feeds WHERE source_type IN ('rss','atom') ORDER BY title COLLATE NOCASE,id")
+            .Select(feed => new XElement("outline",
+                new XAttribute("text", feed["title"] ?? ""),
+                new XAttribute("title", feed["title"] ?? ""),
+                new XAttribute("type", "rss"),
+                new XAttribute("xmlUrl", feed["url"] ?? "")));
+        var document = new XDocument(
+            new XDeclaration("1.0", "utf-8", null),
+            new XElement("opml",
+                new XAttribute("version", "2.0"),
+                new XElement("head", new XElement("title", "Threat Intel Aggro Feeds")),
+                new XElement("body", outlines)));
+        using var output = new MemoryStream();
+        using (var writer = System.Xml.XmlWriter.Create(output, new System.Xml.XmlWriterSettings { Encoding = System.Text.Encoding.UTF8, Indent = true }))
+            document.Save(writer);
+        return File(output.ToArray(), "text/x-opml; charset=utf-8", "threat-intel-aggro-feeds.opml");
+    }
+
     public async Task<IActionResult> OnPostAddAsync(string? fetchRoute, CancellationToken cancellationToken)
     {
         Title = Title.Trim(); FeedUrl = FeedUrl.Trim();

@@ -28,6 +28,7 @@ All data submitted for analysis is processed by AI and sent to OpenAI. This incl
 
 ## Documentation
 
+- [Contributing](docs/CONTRIBUTING.md)
 - [Setup and configuration](docs/SETUP.md)
 - [Using the application and IOC API](docs/USAGE.md)
 - [Backups and restore](docs/BACKUPS.md)
