@@ -920,6 +920,7 @@ h2 { margin: 3px 0 0; color: #dbe2e9; font: 700 16px var(--sans); letter-spacing
   .co-mention-legend { flex-wrap: wrap; gap: 4px; }
 }
 @media (max-width: 650px) { .article-stream-panel .panel-title { flex-basis: auto; } }
+@media (max-width: 650px) { .article-stream-panel .article-filter-form { flex: 0 0 auto; } }
 @media (max-width: 650px) { .playbook-grid,.telemetry-view { grid-template-columns: 1fr; } .article-filter-note { flex-wrap: wrap; } .article-filter-note a { margin-left: 0; } }
 @media (max-width: 650px) { .article-filter-form .button { display: inline-flex; } .filter-main { flex-wrap: wrap; } .filter-main .search-box { min-width: 100%; } .advanced-filters summary { margin: 5px 0 0 auto; } }
 @media (max-width: 650px) { .advanced-filters[open] .filter-grid { width: 100%; grid-template-columns: repeat(2,minmax(0,1fr)); } }
