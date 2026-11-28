@@ -14,13 +14,13 @@
 <section class="panel">
     <div class="panel-head">
         <h2>Feed routing</h2>
-        <span class="api-key-status @(homeRouteAvailable ? "is-active" : "is-missing")">@(homeRouteAvailable ? "HOME EXIT NODE AVAILABLE" : "HOME EXIT NODE UNAVAILABLE")</span>
+        <span class="api-key-status @(homeRouteAvailable ? "is-active" : "is-missing")">@(homeRouteAvailable ? "TAILSCALE EXIT NODE AVAILABLE" : "TAILSCALE EXIT NODE UNAVAILABLE")</span>
     </div>
     <form method="post" asp-page-handler="SaveFeedRoute" class="inbox-defaults-form feed-default-form">
         <label>Default feed route
             <select name="route">
                 <option value="direct" selected="@(defaultFeedRoute == "direct")">Direct (VPS)</option>
-                <option value="home" selected="@(defaultFeedRoute == "home")" disabled="@(!homeRouteAvailable)">Home exit node</option>
+                <option value="home" selected="@(defaultFeedRoute == "home")" disabled="@(!homeRouteAvailable)">Tailscale Exit Node</option>
             </select>
         </label>
         <button class="button button-secondary" type="submit">Save feed default</button>

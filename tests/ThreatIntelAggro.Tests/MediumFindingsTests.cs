@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.RazorPages;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using ThreatIntelAggro;
@@ -22,6 +23,34 @@ public sealed class DatabaseChecksCollection;
 [Collection("Database checks")]
 public sealed class MediumFindingsTests
 {
+    [Fact]
+    public async Task SourcesCanChooseTheNetworkRouteWhenAddingFeedsAndRepositories()
+    {
+        using var fixture = DatabaseFixture.Create();
+        var db = fixture.Database;
+        using var fetcher = new SafePublicFetcher(new StaticResponseHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)));
+        var reader = new FeedReader(fetcher, db, NullLogger<FeedReader>.Instance);
+        var page = new FeedsModel(db, reader)
+        {
+            Title = "Selected route feed",
+            FeedUrl = "https://feeds.example.test/rss.xml",
+            GitHubRepositoryUrl = "https://github.com/owner/repository",
+            IntervalHours = 6
+        };
+
+        var feedResult = await page.OnPostAddAsync("direct", default);
+        Assert.IsType<RedirectToPageResult>(feedResult);
+        Assert.Equal("direct", db.Query("SELECT fetch_route FROM feeds WHERE url=?", "https://feeds.example.test/rss.xml").Single()["fetch_route"]);
+
+        var repositoryResult = await page.OnPostAddGitHubRepositoryAsync("direct", default);
+        Assert.IsType<RedirectToPageResult>(repositoryResult);
+        Assert.Equal("direct", db.Query("SELECT fetch_route FROM feeds WHERE source_type='github'").Single()["fetch_route"]);
+
+        var invalidRouteResult = await page.OnPostAddAsync("invalid", default);
+        Assert.IsType<PageResult>(invalidRouteResult);
+        Assert.Equal(2, db.ScalarInt("SELECT COUNT(*) FROM feeds"));
+    }
+
     [Fact]
     public async Task FeedDefaultAndExplicitOverridesNeverFallBackWhenHomeRouteIsUnavailable()
     {
@@ -48,7 +77,7 @@ public sealed class MediumFindingsTests
         IocExclusionSettings.Set(db, HomeFeedRoute.DefaultSetting, "home");
         await Assert.ThrowsAsync<InvalidOperationException>(() => reader.RefreshAsync(1));
         Assert.Equal(0, directRequests);
-        Assert.Contains("Home exit node", db.Query("SELECT last_error FROM feeds WHERE id=1").Single()["last_error"]!);
+        Assert.Contains("Tailscale Exit Node", db.Query("SELECT last_error FROM feeds WHERE id=1").Single()["last_error"]!);
 
         await page.OnPostEditAsync(1, "Fixture", 6, url, false, default, "direct");
         Assert.Equal("direct", db.Query("SELECT fetch_route FROM feeds WHERE id=1").Single()["fetch_route"]);
@@ -225,13 +254,13 @@ public sealed class MediumFindingsTests
     }
 
     [Fact]
-    public void GitHubRepositorySourceCanBeAddedAndExistingSourcesDefaultToRss()
+    public async Task GitHubRepositorySourceCanBeAddedAndExistingSourcesDefaultToRss()
     {
         using var fixture = DatabaseFixture.Create();
         var db = fixture.Database;
         var page = new FeedsModel(db, null!) { GitHubRepositoryUrl = "https://github.com/Example/secure-repo/", IntervalHours = 12 };
 
-        var result = Assert.IsType<RedirectToPageResult>(page.OnPostAddGitHubRepository());
+        var result = Assert.IsType<RedirectToPageResult>(await page.OnPostAddGitHubRepositoryAsync(null, default));
 
         Assert.Equal("/Feeds", result.PageName);
         var source = db.Query("SELECT title,url,source_type,interval_hours,ioc_auto_approve FROM feeds").Single();

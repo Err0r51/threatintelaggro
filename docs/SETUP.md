@@ -61,9 +61,9 @@ docker compose -f compose.yaml -f compose.tailscale.yaml up -d
 
 For a source build, insert `-f compose.dev.yaml` before the Tailscale overlay and add `--build`.
 
-Select **Home exit node** under **Feeds → Edit**, or set the default in **Settings → Feed routing**. New and imported feeds inherit the default. The route covers feed and GitHub advisory collection. Article retrieval and AI requests use their own clients. An unavailable home route reports a failure without retrying directly.
+Select **Tailscale Exit Node** while adding a source or under **Sources → Edit**, or set the default in **Settings → Feed routing**. New sources use the selected route, while OPML imports inherit the default. The route covers feed and GitHub advisory collection. Article retrieval and AI requests use their own clients. An unavailable Tailscale Exit Node reports a failure without retrying directly.
 
-The sidecar identity persists in `tailscale-feed-state`. The proxy has no published port and accepts CONNECT requests from the app bridge to vetted public destinations. If `172.30.181.0/24` conflicts with your network, change it in both `compose.tailscale.yaml` and `deploy/feed-proxy.conf`. Switch home-routed feeds back to Direct before removing the overlay.
+The sidecar identity persists in `tailscale-feed-state`. The proxy has no published port and accepts CONNECT requests from the app bridge to vetted public destinations. If `172.30.181.0/24` conflicts with your network, change it in both `compose.tailscale.yaml` and `deploy/feed-proxy.conf`. Switch feeds using Tailscale Exit Node back to Direct before removing the overlay.
 
 ## Volume permission errors
 
