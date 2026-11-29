@@ -7,38 +7,96 @@
       const clearButton = document.querySelector('[data-clear-entity-filter]');
       const status = document.querySelector('[data-entity-filter-message]');
       const relatedArticles = document.querySelector('[data-related-articles]');
+      const inspector = {
+        swatch: document.querySelector('[data-inspector-swatch]'),
+        category: document.querySelector('[data-inspector-category]'),
+        name: document.querySelector('[data-inspector-name]'),
+        count: document.querySelector('[data-inspector-count]')
+      };
       let selectedKey = null;
+      let hoveredTile = null;
+      let focusedTile = null;
 
       function layout(items) {
-        function split(group, left, top, width, height) {
-          if (!group.length) return;
-          if (group.length === 1) {
-            const tile = group[0];
-            tile.style.left = `calc(${left}% + 2px)`;
-            tile.style.top = `calc(${top}% + 2px)`;
-            tile.style.width = `calc(${width}% - 4px)`;
-            tile.style.height = `calc(${height}% - 4px)`;
-            return;
+        const weight = tile => Math.max(1, Number(tile.dataset.articleCount));
+        const place = (tile, left, top, width, height) => {
+          tile.style.left = `calc(${left}% + 2px)`;
+          tile.style.top = `calc(${top}% + 2px)`;
+          tile.style.width = `calc(${width}% - 4px)`;
+          tile.style.height = `calc(${height}% - 4px)`;
+        };
+        const worst = (row, shortSide, scale) => {
+          if (!row.length || shortSide <= 0) return Infinity;
+          const areas = row.map(tile => weight(tile) * scale);
+          const rowArea = areas.reduce((sum, area) => sum + area, 0);
+          const largest = Math.max(...areas), smallest = Math.min(...areas);
+          return Math.max(shortSide * shortSide * largest / (rowArea * rowArea),
+            rowArea * rowArea / (shortSide * shortSide * smallest));
+        };
+
+        let remaining = [...items];
+        let left = 0, top = 0, width = 100, height = 100;
+        let remainingWeight = remaining.reduce((sum, tile) => sum + weight(tile), 0);
+        while (remaining.length) {
+          if (remaining.length === 1) {
+            place(remaining[0], left, top, width, height);
+            break;
           }
-          const total = group.reduce((sum, tile) => sum + Number(tile.dataset.articleCount), 0);
-          let running = 0, splitAt = 1, closest = Infinity;
-          for (let index = 1; index < group.length; index++) {
-            running += Number(group[index - 1].dataset.articleCount);
-            const distance = Math.abs(total / 2 - running);
-            if (distance < closest) { closest = distance; splitAt = index; }
+
+          const scale = width * height / remainingWeight;
+          const shortSide = Math.min(width, height);
+          const row = [remaining[0]];
+          let rowWeight = weight(row[0]);
+          while (row.length < remaining.length) {
+            const candidate = remaining[row.length];
+            if (worst([...row, candidate], shortSide, scale) > worst(row, shortSide, scale)) break;
+            row.push(candidate);
+            rowWeight += weight(candidate);
           }
-          const first = group.slice(0, splitAt), second = group.slice(splitAt);
-          const weight = first.reduce((sum, tile) => sum + Number(tile.dataset.articleCount), 0);
-          const share = weight / total;
+
+          const rowArea = rowWeight * scale;
           if (width >= height) {
-            split(first, left, top, width * share, height);
-            split(second, left + width * share, top, width * (1 - share), height);
+            const stripWidth = rowArea / height;
+            let tileTop = top;
+            row.forEach(tile => {
+              const tileHeight = weight(tile) * scale / stripWidth;
+              place(tile, left, tileTop, stripWidth, tileHeight);
+              tileTop += tileHeight;
+            });
+            left += stripWidth;
+            width = Math.max(0, width - stripWidth);
           } else {
-            split(first, left, top, width, height * share);
-            split(second, left, top + height * share, width, height * (1 - share));
+            const stripHeight = rowArea / width;
+            let tileLeft = left;
+            row.forEach(tile => {
+              const tileWidth = weight(tile) * scale / stripHeight;
+              place(tile, tileLeft, top, tileWidth, stripHeight);
+              tileLeft += tileWidth;
+            });
+            top += stripHeight;
+            height = Math.max(0, height - stripHeight);
           }
+          remaining = remaining.slice(row.length);
+          remainingWeight -= rowWeight;
         }
-        split(items, 0, 0, 100, 100);
+      }
+
+      function renderInspector() {
+        const tile = (hoveredTile && !hoveredTile.hidden ? hoveredTile : null) ||
+          (focusedTile && !focusedTile.hidden ? focusedTile : null) ||
+          tiles.find(item => item.dataset.entityKey === selectedKey);
+        if (!tile) {
+          inspector.swatch.className = 'entity-inspector-swatch';
+          inspector.category.textContent = 'ENTITY DETAILS';
+          inspector.name.textContent = 'Hover, focus, or select a tile to identify it.';
+          inspector.count.textContent = '';
+          return;
+        }
+        inspector.swatch.className = `entity-inspector-swatch insight-category-${tile.dataset.entityCategory}`;
+        inspector.category.textContent = tile.dataset.entityCategoryLabel;
+        inspector.name.textContent = tile.dataset.entityName;
+        const count = Number(tile.dataset.articleCount);
+        inspector.count.textContent = `${count.toLocaleString()} ${count === 1 ? 'ARTICLE' : 'ARTICLES'}`;
       }
 
       function refresh() {
@@ -78,6 +136,7 @@
         });
         clearButton.hidden = !selected;
         relatedArticles.hidden = !selected;
+        renderInspector();
         status.textContent = selected
           ? `${selected.querySelector('.entity-tile-category').textContent}: ${selected.querySelector('.entity-tile-name').textContent} — showing directly co-mentioned entities.`
           : 'Select an entity to focus the map on its co-mentioned entities. Category colors identify the entity type.';
@@ -87,10 +146,16 @@
         }
       }
 
-      tiles.forEach(tile => tile.addEventListener('click', () => {
-        selectedKey = selectedKey === tile.dataset.entityKey ? null : tile.dataset.entityKey;
-        refresh();
-      }));
+      tiles.forEach(tile => {
+        tile.addEventListener('pointerenter', () => { hoveredTile = tile; renderInspector(); });
+        tile.addEventListener('pointerleave', () => { hoveredTile = null; renderInspector(); });
+        tile.addEventListener('focus', () => { focusedTile = tile; renderInspector(); });
+        tile.addEventListener('blur', () => { focusedTile = null; renderInspector(); });
+        tile.addEventListener('click', () => {
+          selectedKey = selectedKey === tile.dataset.entityKey ? null : tile.dataset.entityKey;
+          refresh();
+        });
+      });
       clearButton.addEventListener('click', () => { selectedKey = null; refresh(); });
       document.querySelectorAll('[data-entity-toggle]').forEach(toggle => toggle.addEventListener('change', refresh));
       refresh();

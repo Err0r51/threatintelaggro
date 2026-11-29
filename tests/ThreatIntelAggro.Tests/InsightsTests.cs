@@ -123,6 +123,23 @@ public sealed class InsightsTests
     }
 
     [Fact]
+    public void Treemap_layout_keeps_all_equal_weight_entities_in_balanced_tiles()
+    {
+        using var fixture = DatabaseFixture.Create();
+        for (var index = 0; index < 9; index++)
+            Insert(fixture.Database, $"Report {index}", DateTimeOffset.UtcNow.AddDays(-index - 1),
+                $$"""{"vendors":[{"name":"Vendor {{index}}"}],"industries":[],"threat_actors":[]}""");
+        var page = new InsightsModel(fixture.Database);
+
+        page.OnGet(30);
+
+        var tiles = page.TreemapTiles();
+        Assert.Equal(9, tiles.Count);
+        Assert.Equal(10_000, tiles.Sum(tile => tile.Width * tile.Height), precision: 8);
+        Assert.All(tiles, tile => Assert.InRange(Math.Max(tile.Width / tile.Height, tile.Height / tile.Width), 1, 3));
+    }
+
+    [Fact]
     public void Entity_relationships_include_only_entities_mentioned_in_the_same_current_article()
     {
         using var fixture = DatabaseFixture.Create();

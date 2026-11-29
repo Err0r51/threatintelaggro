@@ -169,35 +169,74 @@ public sealed class InsightsModel(AppDatabase database) : PageModel
     private static IReadOnlyList<InsightTreemapTile> LayoutTreemap(InsightEntity[] entities, double left, double top, double width, double height)
     {
         if (entities.Length == 0) return [];
-        if (entities.Length == 1) return [new InsightTreemapTile(entities[0], left, top, width, height)];
-
-        var total = entities.Sum(entity => Math.Max(1, entity.ArticleCount));
-        var running = 0;
-        var splitIndex = 1;
-        var closestDistance = double.MaxValue;
-        for (var index = 1; index < entities.Length; index++)
+        var remaining = entities.ToList();
+        var tiles = new List<InsightTreemapTile>(entities.Length);
+        var remainingWeight = remaining.Sum(Weight);
+        while (remaining.Count > 0)
         {
-            running += Math.Max(1, entities[index - 1].ArticleCount);
-            var distance = Math.Abs(total / 2d - running);
-            if (distance >= closestDistance) continue;
-            closestDistance = distance;
-            splitIndex = index;
+            if (remaining.Count == 1)
+            {
+                tiles.Add(new InsightTreemapTile(remaining[0], left, top, width, height));
+                break;
+            }
+
+            var scale = width * height / remainingWeight;
+            var shortSide = Math.Min(width, height);
+            var row = new List<InsightEntity> { remaining[0] };
+            var rowWeight = Weight(row[0]);
+            while (row.Count < remaining.Count)
+            {
+                var candidate = remaining[row.Count];
+                var candidateRow = row.Append(candidate).ToArray();
+                if (WorstAspect(candidateRow, shortSide, scale) > WorstAspect(row, shortSide, scale)) break;
+                row.Add(candidate);
+                rowWeight += Weight(candidate);
+            }
+
+            var rowArea = rowWeight * scale;
+            if (width >= height)
+            {
+                var stripWidth = rowArea / height;
+                var tileTop = top;
+                foreach (var entity in row)
+                {
+                    var tileHeight = Weight(entity) * scale / stripWidth;
+                    tiles.Add(new InsightTreemapTile(entity, left, tileTop, stripWidth, tileHeight));
+                    tileTop += tileHeight;
+                }
+                left += stripWidth;
+                width = Math.Max(0, width - stripWidth);
+            }
+            else
+            {
+                var stripHeight = rowArea / width;
+                var tileLeft = left;
+                foreach (var entity in row)
+                {
+                    var tileWidth = Weight(entity) * scale / stripHeight;
+                    tiles.Add(new InsightTreemapTile(entity, tileLeft, top, tileWidth, stripHeight));
+                    tileLeft += tileWidth;
+                }
+                top += stripHeight;
+                height = Math.Max(0, height - stripHeight);
+            }
+
+            remaining.RemoveRange(0, row.Count);
+            remainingWeight -= rowWeight;
         }
 
-        var first = entities[..splitIndex];
-        var second = entities[splitIndex..];
-        var firstWeight = first.Sum(entity => Math.Max(1, entity.ArticleCount));
-        var firstShare = (double)firstWeight / total;
-        if (width >= height)
-        {
-            var firstWidth = width * firstShare;
-            return LayoutTreemap(first, left, top, firstWidth, height)
-                .Concat(LayoutTreemap(second, left + firstWidth, top, width - firstWidth, height)).ToArray();
-        }
+        return tiles;
+    }
 
-        var firstHeight = height * firstShare;
-        return LayoutTreemap(first, left, top, width, firstHeight)
-            .Concat(LayoutTreemap(second, left, top + firstHeight, width, height - firstHeight)).ToArray();
+    private static double Weight(InsightEntity entity) => Math.Max(1, entity.ArticleCount);
+
+    private static double WorstAspect(IReadOnlyList<InsightEntity> row, double shortSide, double scale)
+    {
+        if (row.Count == 0 || shortSide <= 0) return double.PositiveInfinity;
+        var areas = row.Select(entity => Weight(entity) * scale).ToArray();
+        var rowArea = areas.Sum();
+        return Math.Max(shortSide * shortSide * areas.Max() / (rowArea * rowArea),
+            rowArea * rowArea / (shortSide * shortSide * areas.Min()));
     }
 
     public string CoMentionOpacity(int? count) => count is null || CoMentionMaximum == 0

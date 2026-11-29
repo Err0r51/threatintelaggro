@@ -31,6 +31,12 @@
       <button class="insight-clear-entity-filter" type="button" data-clear-entity-filter hidden>CLEAR ENTITY FILTER</button>
     </div>
     <p class="insight-map-note" data-entity-filter-status aria-live="polite"><span data-entity-filter-message>Select an entity to focus the map on its co-mentioned entities. Category colors identify the entity type.</span> <a class="insight-related-articles" data-related-articles hidden>SHOW RELATED ARTICLES ↗</a></p>
+    <div class="entity-inspector" data-entity-inspector aria-live="polite" aria-atomic="true">
+      <span class="entity-inspector-swatch" data-inspector-swatch aria-hidden="true"></span>
+      <span class="entity-inspector-category" data-inspector-category>ENTITY DETAILS</span>
+      <span class="entity-inspector-name" data-inspector-name>Hover, focus, or select a tile to identify it.</span>
+      <span class="entity-inspector-count" data-inspector-count></span>
+    </div>
     <div class="entity-treemap" data-entity-map role="group" aria-label="Entity volume treemap; tile area is proportional to unique article count">
       @foreach (var tile in Model.TreemapTiles())
       {
@@ -42,7 +48,7 @@
           "industries" => Url.Page("/Inbox", new { state = "all", industry = entity.Name }),
           _ => Url.Page("/Inbox", new { state = "all", threatActor = entity.Name })
         };
-        <button class="entity-tile insight-category-@category.Key" type="button" style="@tile.Style" data-entity-category="@category.Key" data-entity-key="@Model.EntityKey(entity)" data-entity-related="@Model.RelatedEntityKeysJson(entity)" data-articles-href="@articlesHref" data-article-count="@entity.ArticleCount" aria-pressed="false" aria-label="@category.Label: @entity.Name, @entity.ArticleCount unique articles" title="@category.Label: @entity.Name · @entity.ArticleCount unique articles">
+        <button class="entity-tile insight-category-@category.Key" type="button" style="@tile.Style" data-entity-category="@category.Key" data-entity-category-label="@category.Label" data-entity-name="@entity.Name" data-entity-key="@Model.EntityKey(entity)" data-entity-related="@Model.RelatedEntityKeysJson(entity)" data-articles-href="@articlesHref" data-article-count="@entity.ArticleCount" aria-pressed="false" aria-label="@category.Label: @entity.Name, @entity.ArticleCount unique articles" title="@category.Label: @entity.Name · @entity.ArticleCount unique articles">
           <span class="entity-tile-category">@category.Label</span><span class="entity-tile-name">@entity.Name</span><span class="entity-tile-count">@entity.ArticleCount.ToString("N0") @(entity.ArticleCount == 1 ? "ARTICLE" : "ARTICLES")</span>
         </button>
       }
