@@ -1,6 +1,6 @@
 # PRD-1 — Provider-neutral AI layer on Microsoft.Extensions.AI
 
-**Status:** Draft — design reviewed 2026-11-29, awaiting build approval
+**Status:** Approved — 2026-11-29, framing approved ("let's do the separate field per stage … draft a PRD for this"), build approved ("happy with the PRD")
 **Depth:** Deep — three outside APIs, a schema migration, and a security boundary (configurable endpoints on an app with no authentication).
 **Tracks:** [issue #6](https://github.com/f-bader/threatintelaggro/issues/6) and the maintainer's reply of 2026-11-28.
 
