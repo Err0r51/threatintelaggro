@@ -1,6 +1,6 @@
 # PRD-1 — Provider-neutral AI layer on Microsoft.Extensions.AI
 
-**Status:** Draft
+**Status:** Draft — design reviewed 2026-11-29, awaiting build approval
 **Depth:** Deep — three outside APIs, a schema migration, and a security boundary (configurable endpoints on an app with no authentication).
 **Tracks:** [issue #6](https://github.com/f-bader/threatintelaggro/issues/6) and the maintainer's reply of 2026-11-28.
 
@@ -20,7 +20,7 @@ The maintainer asked for the abstraction to be Microsoft.Extensions.AI (M.E.AI) 
 4. Anthropic Claude works as a provider, including its hosted web search and citations.
 5. An OpenAI-compatible local server (Ollama, vLLM, LM Studio, llama.cpp) works as a provider. It gets its own output cap, a context budget, and a defined fallback when hosted search is not available.
 6. Token usage is recorded for every analysis stage.
-7. An operator can keep report-derived data on their network: with every stage on `local` and the KQL validator switched off, analysis, briefings and group naming contact no host except the local endpoint and the article and reference URLs being fetched. What each provider retains is documented.
+7. An operator can keep report-derived data on their network. With only the `local` provider configured (no OpenAI or Anthropic credentials) and the KQL validator switched off, analysis, briefings and group naming contact no host except the local endpoint and the article and reference URLs being fetched. What each provider retains is documented.
 
 ## 3. Non-Goals
 
@@ -40,7 +40,7 @@ The maintainer asked for the abstraction to be Microsoft.Extensions.AI (M.E.AI) 
 - **D1 — `IChatClient` is the only transport abstraction.** There is no app-level provider interface. *Rationale:* the maintainer's direction, and one well-known contract instead of three request implementations.
 - **D2 — Provider SDKs underneath.** OpenAI uses `Microsoft.Extensions.AI.OpenAI`, which wraps the official `OpenAI` SDK. Anthropic uses the official `Anthropic` SDK's `AsIChatClient()`. Local uses the same OpenAI SDK pointed at the configured endpoint, through the Chat Completions client. *Rationale:* local needs no extra package, and the maintainer accepted the new dependencies.
 - **D3 — The app owns a stage runner** (`AiStageRunner`). It turns a stage request into `ChatMessage`s and `ChatOptions`, applies the provider-specific raw options, handles background mode and resume, maps errors, enforces required search (D14), and extracts output text, citations, usage and the actual model. Analysis, briefings and group naming all call it. *Rationale:* the stage is the app's unit of work. Provider differences stay inside one class.
-- **D4 — Provider and model are stored and inherited as a pair.** The provider is a separate field, not a `provider:model` string, because Ollama model tags contain colons (`llama3.1:8b`). Each stage either leaves both empty and inherits the default pair, or sets both. Effort still inherits on its own. *Rationale:* if they inherited independently, changing the default provider would silently pair an OpenAI model ID with another provider.
+- **D4 — Provider and model are stored and inherited as a pair.** The provider is a separate field, not a `provider:model` string, because Ollama model tags contain colons (`llama3.1:8b`). Each stage either leaves both empty and inherits the default pair, or stores both. A model saved without a provider gets the default provider written explicitly at save time. Effort still inherits on its own. *Rationale:* if they inherited independently, changing the default provider would silently pair an OpenAI model ID with another provider.
 - **D5 — Provider capabilities are declared by the app, not discovered.** Each provider has a capability record:
 
   | Field | Meaning |
@@ -54,7 +54,7 @@ The maintainer asked for the abstraction to be Microsoft.Extensions.AI (M.E.AI) 
   | `ContextWindow` | input size limit, in tokens |
   | `MaxOutputTokens` | output cap, in tokens |
 
-  The Anthropic values come from the phase 0 probe. *Rationale:* `IChatClient` has no capability model. `ChatClientMetadata` carries only the provider name, endpoint and default model.
+  The Anthropic values come from the phase 0 probe. The OpenAI and Anthropic rows declare no `ContextWindow`, so the context budget and D17's restriction on the 64,000-token retry do not apply to them. *Rationale:* `IChatClient` has no capability model. `ChatClientMetadata` carries only the provider name, endpoint and default model.
 - **D6 — Providers without background mode run synchronously** with streaming aggregation and a 30-minute stage timeout. A restart loses the call that was running, and the retry submits a new one. *Rationale:* accepted at framing. The timeout matches today's polling ceiling.
 - **D7 — Resume uses an opaque handle.** `analysis_responses.resume_handle` stores the base64 of `ResponseContinuationToken.ToBytes()`. `response_id` stays as a diagnostic value. *Rationale:* this is the provider-neutral form of today's `response_id` polling.
 - **D8 — Existing tests keep their HTTP fakes.** The OpenAI SDK is given our `IHttpClientFactory` clients through its transport option, so tests keep intercepting `api.openai.com` at the HTTP level. In phases 1–2, existing tests may change in only three ways:
@@ -62,19 +62,21 @@ The maintainer asked for the abstraction to be Microsoft.Extensions.AI (M.E.AI) 
   - (b) response fields the SDK needs in order to parse a fixture;
   - (c) how a fake reads the request, listed by name in the PR. Known so far: `ArticleGroupingTests.NamingResponseHandler` reads `input` as a string, and the adapter sends an array.
 
-  No assertion is removed or weakened. The one exception is D16's reanalysis change, which updates `MediumFindingsTests.cs:758` deliberately in phase 2. New tests use fixtures captured from the real APIs (phase 0) and say so beside the fixture. Runner-level tests may use a fake `IChatClient`. *Rationale:* agreed at framing and widened on the user's word, 2026-11-29.
+  No assertion is removed or weakened. The one exception is D16's reanalysis change, which updates the snapshot assertion at `MediumFindingsTests.cs:761` deliberately in phase 2.
+
+  New tests use fixtures captured from the real APIs (phase 0) and say so beside the fixture. Some cases cannot be produced on demand: an OpenAI `failed` response, an Anthropic response without search, and an Anthropic `pause_turn`. For these, a fixture may be derived from a captured one by a single stated edit, labelled `derived from <capture>: <edit>`. Runner-level tests may use a fake `IChatClient`. *Rationale:* agreed at framing and widened on the user's word, 2026-11-29.
 - **D9 — The app keeps its own retry and polling policy.** SDK retries are turned off, so a transient error is not retried twice. *Rationale:* parity. Today's backoff schedule and 30-minute ceiling stay.
 - **D10 — Endpoints and keys come from configuration only** (§4.3 *Configuration*).
   - Settings shows only configured/missing, never the values.
   - Provider IDs form a closed set (`openai`, `anthropic`, `local`). They are checked whenever settings or a snapshot are read, so an unknown ID fails before any lookup or request.
-  - Error text and diagnostics name the provider ID, never the endpoint or a key. That text reaches the Inbox and the unauthenticated `/internal/articles/status`.
+  - Error text and diagnostics name the provider ID, never the endpoint or a key. That text reaches the Inbox and the unauthenticated `/internal/articles/status`. For any exception from a provider call, the runner records a message it composes itself: provider ID, stage, HTTP status or failure kind (connection refused, timeout), and the request ID. It does not chain raw exception messages, because .NET puts `host:port` into transport errors. Briefing failures follow the same rule.
   - A local endpoint may be a private address on purpose; the operator's configuration is trusted.
 
   *Rationale:* the UI has no authentication.
 - **D11 — Effort mapping.** `none`, `low`, `medium` and `high` map to the `ReasoningEffort` value of the same name, and `xhigh` maps to `ExtraHigh`. `max` (which the save validation accepts but the UI never offered) also maps to `ExtraHigh`. An empty effort sends no reasoning option, as today.
 - **D12 — No ADR.** The repo keeps no ADRs, and this PRD plus issue #6 carry the decision record.
 - **D13 — Data handling per provider.**
-  - **OpenAI:** every request sends `store: false`. Background mode still keeps a response about 10 minutes for polling, and this is documented.
+  - **OpenAI:** every request sends `store: false`. Background mode still keeps a response for a short time so it can be polled, and this is documented. The duration is rechecked against OpenAI's current docs before it is written into the README.
   - **Anthropic:** the adapter uses only features eligible for Zero Data Retention (ZDR): the Messages API, structured output, and basic web search (`web_search_20250305`, with no dynamic filtering). No Batch API, Files API or code execution. The docs explain that ZDR is agreed per organization, and that "Covered Models" require 30-day retention.
   - **Local:** nothing leaves the network.
   - The README's "AI data processing" section, `docs/SETUP.md`, and a one-line note per provider in Settings say this.
@@ -82,8 +84,9 @@ The maintainer asked for the abstraction to be Microsoft.Extensions.AI (M.E.AI) 
   *Rationale:* the user's request, 2026-11-29.
 - **D14 — Required search without forced tool choice.** When a stage requires search and the provider lacks `ForceSearch`:
   1. The runner sends search as optional (`auto`) and states the requirement in the instructions.
-  2. It then requires at least one web-search citation in the response.
-  3. With none, it retries once, then fails the stage with a clear error.
+  2. It then requires at least one web-search result with a URL in the response. For Anthropic, that means a `web_search_tool_result` block, surfaced as `WebSearchToolResultContent`.
+  3. Those result URLs are stored in `search_citations_json`, merged with any citation annotations. They play the role of OpenAI's `action.sources`, which `BuildSearchExcerptSources` matches excerpts against (`AnalysisService.cs:649-665`). Inline citations alone are not required, because they may be unavailable alongside a JSON schema (F6b).
+  4. With no search result, the runner retries once, then fails the stage with a clear error.
 
   OpenAI keeps `tool_choice: required`, for parity. An Anthropic `pause_turn` stop fails the stage with a clear error; it is not continued. *Rationale:* Anthropic's API rejects forced tool choice on current models, as reported by the design review.
 - **D15 — The KQL validator gets an off switch:** `KqlValidator:Enabled`, default `true`. When `false`, validation returns the existing `unavailable` state with the message "KQL validation is disabled by configuration". No request is sent, and no KQL repair stage runs. *Rationale:* needed for Goal 7. It reuses an existing state, so there is no UI or schema change. Accepted 2026-11-29.
@@ -98,7 +101,7 @@ The maintainer asked for the abstraction to be Microsoft.Extensions.AI (M.E.AI) 
   - **OpenAI** falls back to `OpenAI:MaxOutputTokens`, then 32,000, as today.
   - **Anthropic** defaults to 32,000.
   - **Local** defaults to 8,192, and its cap must be below its `ContextWindow`; otherwise the provider counts as not configured and a startup error is logged.
-  - The automatic retry at 64,000 tokens applies only to providers with no declared context window.
+  - The automatic retry at 64,000 tokens applies only to providers with no declared context window, which today means OpenAI and Anthropic (D5).
 - **D18 — Fail fast without content.** When the article text is empty, the provider has no hosted search and there is no feed summary, analysis fails before any model call.
 
 ### 4.2 Assumptions (load-bearing)
@@ -162,13 +165,14 @@ A provider counts as configured when it has a key, or for local, an endpoint and
 - `AiModelSettings` gains `Provider`, `ResearchProvider`, `ArticleProvider`, `DetectionProvider` and `RepairProvider`. It also gains a group-naming stage: `GroupingProvider`, `GroupingModel` and `GroupingEffort`.
 - Each stage pair follows D4. An empty default provider means `openai`, which keeps old saved settings and old per-article snapshots readable.
 - **Save validation:**
-  - A stage sets both or neither of provider and model.
-  - The provider must be configured.
+  - A stage that sets a provider must also set a model, or the save is rejected.
+  - A stage that sets a model without a provider is saved with the default provider written explicitly. That keeps the pair fixed (D4), and lets `MediumFindingsTests.cs:796`, which saves `DetectionModel` alone, keep passing.
   - The provider must be in the closed set.
-- **Legacy import:**
+  - An *explicitly chosen* provider must be configured. That check runs in the Settings page handler, not in `AiModelSettingsService.Save`. An empty default provider (meaning `openai`) can still be saved without a key, as today, so `MediumFindingsTests.cs:795-797` keeps passing.
+- **Legacy import:** a one-time marker, `ai_settings_provider_migrated`, distinguishes an old row from a new one that leaves grouping empty to inherit. This follows the precedent at `Program.cs:77-81`. On first read after phase 2:
   - A stage with a model and no provider gets `openai` written explicitly.
   - Settings saved before phase 2 get `GroupingProvider = openai`, `GroupingModel = gpt-6-luna` and `GroupingEffort = low`.
-- `ForStage` returns `(provider, model, effort)`, checked against the closed set (D10). Screenshot extraction, article-search-citations and briefings keep using the default pair, as today.
+- `ForStage` keeps returning `(model, effort)`, so `MediumFindingsTests.cs:801-803` stays unchanged. A new `ResolveStage` returns `(provider, model, effort)`, checked against the closed set (D10), and the runner uses that. Screenshot extraction, article-search-citations and briefings keep using the default pair, as today.
 - **Snapshots** follow D16.
 - `analysis_responses` gains a `provider` column. `input_tokens` and `output_tokens` land in phase 1.
 - **Settings UI:**
@@ -195,7 +199,11 @@ A provider counts as configured when it has a key, or for local, an endpoint and
    3. Record each cut as a coverage limitation.
 
    Evidence validation then rejects any claim whose source was dropped.
-3. **Truncation check:** if the server reports input tokens at or above `ContextWindow` − `MaxOutputTokens`, the stage fails as "input may have been truncated by the server". Some local servers truncate silently (F11).
+3. **Truncation check:** the stage fails as "input may have been truncated by the server" in either of two cases. Some local servers truncate silently (F11).
+   - The server reports input tokens at or above `ContextWindow` − `MaxOutputTokens`.
+   - The server reports input tokens below 60% of the app's own estimate. This catches a server whose real context length is smaller than the declared one.
+
+   The docs explain how to set the server's context length, for example Ollama's `num_ctx` / `OLLAMA_CONTEXT_LENGTH`.
 
 ### 4.4 Platform facts
 
@@ -223,10 +231,15 @@ A provider counts as configured when it has a key, or for local, an endpoint and
   Evidence: `src/Anthropic/AnthropicClientExtensions.cs`.
 - **F5 — Verified 2026-11-29 (docs).** Background responses are supported only by the OpenAI Responses API. Evidence: Microsoft Agent Framework "background responses" documentation.
 - **F6a — Contradicted by Anthropic's API reference, as reported by the design review on 2026-11-29; confirm in phase 0.** Forced tool choice (`any`/`tool`) returns 400 on current models, and with thinking on older ones. D14 is the response.
-- **F6b — Unverified.** The Anthropic Messages API accepts hosted web search, `output_config.format` and citations in one request. AC12 and the `SearchWithSchema` flag depend on this. Settled by the phase 0 probe. If it is falsified, search and schema are split across two requests, and that is escalated before phase 3.
+- **F6b — Unverified.** What the Anthropic Messages API does with hosted web search plus `output_config.format` in one request. Anthropic's structured-outputs page lists citations as incompatible with a format, and web search always produces citations. The design review reported this on 2026-11-29 from a truncated fetch, so it is likely rather than certain. There are three possible outcomes:
+  - rejected (400);
+  - accepted with citation annotations;
+  - accepted with `web_search_tool_result` blocks but no citation annotations.
+
+  The phase 0 probe records which one occurs. D14 works with the second and third. If the request is rejected, search and schema are split across two requests, and that is escalated before phase 3. AC12 and the `SearchWithSchema` flag depend on this.
 - **F7 — Unverified.** The OpenAI SDK accepts an `HttpClient`-backed transport and a zero-retry policy through its client options. D8, D9 and AC1 depend on this. Checked by compiling in phase 1, step 1.
 - **F8 — Unverified, varies by deployment.** OpenAI-compatible local servers support `response_format: json_schema` and image input inconsistently, so the local capability flags are operator-declared. AC14, AC15 and AC17 depend on this.
-- **F9 — Verified 2026-11-29 (docs).** OpenAI treats `store: false` as "no stored application state". Background mode keeps response data about 10 minutes for polling. OpenAI's own guides disagree on whether background mode is compatible with ZDR. Evidence: OpenAI "your data" and "background mode" guides.
+- **F9 — Verified 2026-11-29 (docs, with one gap).** OpenAI treats `store: false` as "no stored application state". OpenAI's own guides disagree on whether background mode is compatible with ZDR. The background-mode retention figure ("about 10 minutes", from a search summary) was not found by the design review in the guide it fetched, so it is rechecked before the docs quote it (D13). Evidence: OpenAI "your data" and "background mode" guides.
 - **F10 — Verified 2026-11-29 (docs).** Anthropic retention is set per organization (ZDR by agreement), with no per-request flag.
   - "Covered Models" require 30-day retention.
   - Structured output caches only the schema, for up to 24 hours.
@@ -244,14 +257,15 @@ Each of phases 1–4 is a separate PR, in the order agreed with the maintainer. 
 
 - **Anthropic**, using the real `ResearchSchema`, `ArticleSearchSchema`, the intended model, and an effort level:
   1. Confirm F6a.
-  2. Answer F6b.
+  2. Answer F6b, recording which of its three outcomes occurs and whether `web_search_tool_result` blocks carry result URLs.
   3. Note whether `pause_turn` occurs.
   4. Fill in the Anthropic capability row.
 - **OpenAI:**
   1. Capture one background analysis stage (POST queued, GET in progress, GET completed).
   2. Capture one incomplete `max_output_tokens` response.
   3. Capture one 404 on an expired response ID.
-- Save every response as a fixture marked `captured from <API>, <date>`.
+  4. Capture one `cancelled` response via `POST /responses/{id}/cancel`.
+- Save every response as a fixture marked `captured from <API>, <date>`. Derived fixtures follow D8.
 
 *Exit:* F6a and F6b are recorded in §4.4, the Anthropic capability values are recorded, and the fixtures are committed. If F6b is falsified, escalate before phase 3 planning continues.
 
@@ -317,31 +331,31 @@ Group naming keeps `gpt-6-luna`/low, and no setting or UI changes.
 - [ ] **AC1** — Given the existing test suite with its OpenAI HTTP fakes, When it runs after phase 1, Then every test passes, and the diff to existing tests stays within D8 (a)–(c). _(test: integration, mocks the OpenAI API)_
 - [ ] **AC2** — Given a real OpenAI key and an isolated local database holding one representative article, When analysis runs end to end, with the service instance discarded mid-stage and a new one started, Then the article reaches `analyzed`, research citations are stored, every `analysis_responses` row has an actual model and token counts, and each stage was POSTed exactly once. _(test: live)_
 - [ ] **AC3** — Given a stage whose background response is `in_progress` when the service instance is discarded, When a new instance retries the analysis, Then it polls the stored `resume_handle` and submits no new request. _(test: integration, OpenAI responses captured in phase 0)_
-- [ ] **AC4** — Given a captured 404 on poll, a `failed` response, and an output-limit response with no configured cap, When the runner handles each, Then it resubmits once on the 404, records the same error text as today for `failed`, and retries once at 64,000 tokens for the output limit. _(test: integration, OpenAI responses captured in phase 0)_
+- [ ] **AC4** — Given a captured 404 on poll, a captured `cancelled` response, a `failed` response derived from it, and an output-limit response with no configured cap, When the runner handles each, Then it resubmits once on the 404, records the same error text as today for `cancelled` and `failed`, and retries once at 64,000 tokens for the output limit. _(test: integration, OpenAI responses captured in phase 0, one derived per D8)_
 - [ ] **AC5** — Given any OpenAI request from analysis, briefings or group naming, When it is sent, Then it carries `store: false`, and its JSON schema equals the app's schema. For research after a denied fetch, it carries `web_search`, `tool_choice: required` and the sources `include`. _(test: integration, mocks the OpenAI API)_
 - [ ] **AC6** — Given a key set only in `OPENAI_API_KEY`, When analysis, a briefing, group naming and the Settings model list run, Then all four use it. With no key set, each reports its existing "credential missing" outcome. _(test: integration, mocks the OpenAI API)_
 
 **Phase 2 — Settings and egress controls**
 
 - [ ] **AC7** — Given settings saved before phase 2, including a stage with a model and no provider, and an article snapshot taken under them, When they are read after the upgrade, Then every stage resolves to `openai` with its old model and effort, and group naming resolves to `openai`/`gpt-6-luna`/low, with the provider written explicitly. _(test: integration)_
-- [ ] **AC8** — Given the Settings page, When a stage sets a provider without a model, a model without a provider, or an unconfigured provider, Then the save is rejected with a message naming the stage. Given a valid save, the page shows the stored pairs and each provider's retention note. _(test: e2e, rendered at 1280, 768 and 390 px)_
+- [ ] **AC8** — Given the Settings page, When a stage sets a provider without a model, or an unconfigured provider, Then the save is rejected with a message naming the stage. When a stage sets a model without a provider, Then it is saved with the default provider shown explicitly. Given a valid save, the page shows the stored pairs and each provider's retention note. _(test: e2e, rendered at 1280, 768 and 390 px)_
 - [ ] **AC9** — Given a stored settings row or snapshot carrying an unknown or crafted provider ID, When analysis, a briefing or group naming reads it, Then it fails with a message naming the stage, before any configuration lookup or request. _(test: integration)_
 - [ ] **AC10** — Given an analysis snapshot, When a failed analysis is retried, Then it keeps the snapshot. When it is reanalysed, Then it runs on the current settings. When the snapshot's provider is no longer configured, Then the article fails before any request with a message naming the provider, and the next retry uses the current settings. _(test: integration)_
 
 **Phase 3 — Anthropic**
 
 - [ ] **AC11** — Given a real Anthropic key with every stage on Anthropic, When a normally fetched article is analysed in an isolated local database, Then it reaches `analyzed`, with citations stored and evidence validation applied. _(test: live)_
-- [ ] **AC12** — Given research on Anthropic and a denied direct fetch, When the stage runs, Then the request carries `web_search_20250305` without forced tool choice or dynamic filtering. A response with at least one web-search citation completes the stage and stores the citations. A response with none is retried once, then fails the stage with a clear error. A `pause_turn` fails the stage. _(test: integration, Anthropic responses captured in phase 0)_
+- [ ] **AC12** — Given research on Anthropic and a denied direct fetch, When the stage runs, Then the request carries `web_search_20250305` without forced tool choice or dynamic filtering. A response with at least one web-search result URL completes the stage and stores those URLs in `search_citations_json`. A response with none is retried once, then fails the stage with a clear error. A `pause_turn` fails the stage. _(test: integration, Anthropic responses captured in phase 0; no-search and `pause_turn` derived per D8)_
 - [ ] **AC13** — Given detection on Anthropic and every other stage on OpenAI, When an article is analysed, Then the detection request goes to Anthropic with its model, and every other stage goes to OpenAI. After the settings change, a retry of the same article keeps that routing. _(test: integration, mocks both APIs)_
 
 **Phase 4 — Local**
 
 - [ ] **AC14** — Given a local server with a named model and declared context window, When a normally fetched article is analysed in an isolated local database, Then it reaches `analyzed`, and the responses are saved as fixtures. _(test: live)_
 - [ ] **AC15** — Given the local provider with no hosted search, When an article whose direct fetch was denied is analysed, Then no web-search tool is sent, `article-search-citations` is skipped, and the analysis uses the feed summary and records the limitation. With no feed summary either, the article fails before any model call. _(test: integration, responses captured in AC14)_
-- [ ] **AC16** — Given the local provider declaring a context window smaller than the analysis input, When the article stage runs, Then the estimated request stays within the budget, each trimmed source appears as a coverage limitation, and the 64,000-token retry is not used. A reported input-token count at the limit fails the stage as possibly truncated. _(test: integration)_
+- [ ] **AC16** — Given the local provider declaring a context window smaller than the analysis input, When the article stage runs, Then the estimated request stays within the budget, each trimmed source appears as a coverage limitation, and the 64,000-token retry is not used. A reported input-token count at the limit, or below 60% of the estimate, fails the stage as possibly truncated. _(test: integration)_
 - [ ] **AC17** — Given a screenshot submission and a provider declared without vision, When extraction runs, Then it fails before sending anything, with an error naming the provider and stage. _(test: integration)_
 - [ ] **AC18** — Given only `local` configured and `KqlValidator:Enabled=false`, When an article is analysed and a briefing and group naming run, Then no host is contacted except the local endpoint and the article and reference URLs. A handler fails the test on any other host. _(test: integration)_
-- [ ] **AC19** — Given a failing local call, When its error is recorded, Then `ai_error`, the diagnostics row and `/internal/articles/status` name the provider ID, and contain neither the endpoint nor any key. _(test: integration)_
+- [ ] **AC19** — Given a local endpoint that refuses the connection, one that times out, and one that returns HTTP 500, When an analysis stage and a briefing fail against each, Then `ai_error`, the diagnostics row, the briefing error and `/internal/articles/status` name the provider ID, and contain neither the endpoint's host or port nor any key. _(test: integration)_
 
 ## 9. Open questions
 
