@@ -653,12 +653,13 @@ public sealed class MediumFindingsTests
         var drafts = new[] { Draft("existing"), Draft(duplicateKey ? "existing" : "new") };
         var detectionJson = JsonSerializer.Serialize(new { schema_version = "1.1", outcome = "drafts_generated", reason = "test", detections = drafts, coverage = Array.Empty<string>() });
         var stages = new Queue<string>(["{\"related_sources\":[]}", schemaArticle, detectionJson]);
-        using var http = new HttpClient(new AnalysisHandler(stages));
+        var apiHandler = new AnalysisHandler(stages);
+        using var http = new HttpClient(apiHandler);
         using var fetcher = new SafePublicFetcher(new AnalysisHandler(new Queue<string>()));
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["OpenAI:ApiKey"] = "fixture" }).Build();
         var modelSettings = new AiModelSettingsService(db, config);
         modelSettings.Save(new AiModelSettings("fixture-model", "high", ResearchModel: "fixture-research", ResearchEffort: "low"));
-        var service = new AnalysisService(http, fetcher, db, config, NullLogger<AnalysisService>.Instance, modelSettings);
+        var service = new AnalysisService(http, fetcher, db, config, NullLogger<AnalysisService>.Instance, modelSettings, AiTestWiring.Runner(apiHandler, db, config));
         var result = await service.AnalyzeOneAsync(1);
         var article = db.Query("SELECT analysis_json,source_ledger_json,ai_status FROM articles WHERE id=1")[0];
         var detections = db.Query("SELECT local_key,alert_title,kql,status,guid FROM detections WHERE article_id=1 ORDER BY local_key");
@@ -716,7 +717,7 @@ public sealed class MediumFindingsTests
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["OpenAI:ApiKey"] = "fixture" }).Build();
         var settings = new AiModelSettingsService(db, config);
         settings.Save(new AiModelSettings("fixture-model", "high"));
-        var service = new AnalysisService(http, fetcher, db, config, NullLogger<AnalysisService>.Instance, settings);
+        var service = new AnalysisService(http, fetcher, db, config, NullLogger<AnalysisService>.Instance, settings, AiTestWiring.Runner(apiHandler, db, config));
 
         Assert.True(await service.AnalyzeOneAsync(1));
         Assert.Equal(3, apiHandler.Requests.Count(request => request.TryGetProperty("tool_choice", out var choice) && choice.GetString() == "required" && request.GetProperty("tools")[0].GetProperty("type").GetString() == "web_search" && request.GetProperty("include").EnumerateArray().Any(x => x.GetString() == "web_search_call.action.sources")));
@@ -744,11 +745,12 @@ public sealed class MediumFindingsTests
         db.Execute("INSERT INTO article_ai_config(article_id,config_json) VALUES(1,?)", savedConfig);
         db.Execute("INSERT INTO analysis_responses(article_id,stage_key,status,result_text,updated_utc) VALUES(1,'research','completed','cached research',?)", now);
         db.Execute("INSERT INTO detections(article_id,local_key,alert_title,kql,status,archived,guid,created_utc,updated_utc) VALUES(1,'reviewed','Reviewed detection','Old query','accepted',0,'guid',?,?)", now, now);
-        using var http = new HttpClient(new StaticResponseHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)));
+        var apiHandler = new StaticResponseHandler(_ => new HttpResponseMessage(HttpStatusCode.OK));
+        using var http = new HttpClient(apiHandler);
         using var fetcher = new SafePublicFetcher(new StaticResponseHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)));
         var config = new ConfigurationBuilder().Build();
         var settings = new AiModelSettingsService(db, config);
-        var service = new AnalysisService(http, fetcher, db, config, NullLogger<AnalysisService>.Instance, settings);
+        var service = new AnalysisService(http, fetcher, db, config, NullLogger<AnalysisService>.Instance, settings, AiTestWiring.Runner(apiHandler, db, config));
 
         Assert.True(service.QueueReanalysis(1));
 
@@ -772,10 +774,11 @@ public sealed class MediumFindingsTests
         db.Execute("INSERT INTO articles(feed_title,title,url,summary,first_seen_utc,is_read,ai_status) VALUES('Fixture','Pending','https://example.org/1','summary',?,0,'pending')", now);
         db.Execute("INSERT INTO articles(feed_title,title,url,summary,first_seen_utc,is_read,ai_status) VALUES('Fixture','Failed','https://example.org/2','summary',?,1,'failed')", now);
         db.Execute("INSERT INTO articles(feed_title,title,url,summary,first_seen_utc,is_read,ai_status,analysis_json) VALUES('Fixture','Complete','https://example.org/3','summary',?,0,'analyzed','{}')", now);
-        using var http = new HttpClient(new StaticResponseHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)));
+        var apiHandler = new StaticResponseHandler(_ => new HttpResponseMessage(HttpStatusCode.OK));
+        using var http = new HttpClient(apiHandler);
         using var fetcher = new SafePublicFetcher(new StaticResponseHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)));
         var config = new ConfigurationBuilder().Build();
-        var service = new AnalysisService(http, fetcher, db, config, NullLogger<AnalysisService>.Instance, new AiModelSettingsService(db, config));
+        var service = new AnalysisService(http, fetcher, db, config, NullLogger<AnalysisService>.Instance, new AiModelSettingsService(db, config), AiTestWiring.Runner(apiHandler, db, config));
         var model = new InboxModel(db, service) { SelectedIds = [1, 2, 3] };
 
         model.OnPostBulk("read", null, null, null, null, null, null, false, null, null);
@@ -839,7 +842,7 @@ public sealed class MediumFindingsTests
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var body = request.RequestUri!.Host == "api.openai.com"
-                ? JsonSerializer.Serialize(new { id = "resp_fixture", status = "completed", output = new[] { new { type = "message", content = new[] { new { type = "output_text", text = stages.Dequeue() } } } } })
+                ? JsonSerializer.Serialize(new { id = "resp_fixture", status = "completed", output = new[] { new { type = "message", role = "assistant", content = new[] { new { type = "output_text", text = stages.Dequeue() } } } } })
                 : "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"structuredContent\":{\"valid\":true}}}";
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") });
         }
@@ -854,14 +857,14 @@ public sealed class MediumFindingsTests
             using var body = JsonDocument.Parse(request.Content!.ReadAsStringAsync(cancellationToken).GetAwaiter().GetResult());
             Requests.Add(body.RootElement.Clone());
             var index = _index++;
-            object message = new { type = "message", content = new object[] { new { type = "output_text", text = stages[index] } } };
+            object message = new { type = "message", role = "assistant", content = new object[] { new { type = "output_text", text = stages[index] } } };
             object[] output;
             if (index == 0)
-                output = [new { type = "web_search_call", status = "completed", action = new { type = "search", sources = new[] { new { type = "url", url = citedUrl, title = citedTitle } } } }, message];
+                output = [new { type = "web_search_call", id = "ws_fixture_0", status = "completed", action = new { type = "search", sources = new[] { new { type = "url", url = citedUrl, title = citedTitle } } } }, message];
             else if (index == 1)
-                output = [new { type = "message", content = new object[] { new { type = "output_text", text = stages[index], annotations = new object[] { new { type = "url_citation", url = citedUrl, title = citedTitle } } } } }];
+                output = [new { type = "message", role = "assistant", content = new object[] { new { type = "output_text", text = stages[index], annotations = new object[] { new { type = "url_citation", url = citedUrl, title = citedTitle } } } } }];
             else if (index == 2)
-                output = [new { type = "web_search_call", status = "completed", action = new { type = "open_page", url = citedUrl } }, message];
+                output = [new { type = "web_search_call", id = "ws_fixture_2", status = "completed", action = new { type = "open_page", url = citedUrl } }, message];
             else
                 output = [message];
             var response = JsonSerializer.Serialize(new { id = $"resp_fixture_{index}", status = "completed", output });

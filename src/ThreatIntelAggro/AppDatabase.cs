@@ -143,7 +143,10 @@ public sealed class AppDatabase : IDisposable
                 "ALTER TABLE analysis_responses ADD COLUMN actual_model TEXT",
                 "ALTER TABLE analysis_responses ADD COLUMN reasoning_effort TEXT",
                 "ALTER TABLE analysis_responses ADD COLUMN config_revision INTEGER NOT NULL DEFAULT 0",
-                "ALTER TABLE analysis_responses ADD COLUMN search_citations_json TEXT NOT NULL DEFAULT '[]'"
+                "ALTER TABLE analysis_responses ADD COLUMN search_citations_json TEXT NOT NULL DEFAULT '[]'",
+                "ALTER TABLE analysis_responses ADD COLUMN resume_handle TEXT",
+                "ALTER TABLE analysis_responses ADD COLUMN input_tokens INTEGER",
+                "ALTER TABLE analysis_responses ADD COLUMN output_tokens INTEGER"
             }) { try { Exec(migration); } catch (InvalidOperationException e) when (e.Message.Contains("duplicate column", StringComparison.OrdinalIgnoreCase)) { } }
             Exec("UPDATE detections SET guid=lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)),2) || '-a' || substr(hex(randomblob(2)),2) || '-' || hex(randomblob(6))) WHERE guid=''");
             InitializeIocVersion();

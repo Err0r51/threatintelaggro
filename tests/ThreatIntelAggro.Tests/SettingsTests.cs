@@ -148,8 +148,8 @@ public sealed class SettingsTests
             using var services = new ServiceCollection().AddHttpClient().BuildServiceProvider();
             var configuration = new ConfigurationBuilder().Build();
             var writer = new EmptyWriter();
-            return new SettingsModel(Database, new AiModelSettingsService(Database, configuration), configuration,
-                services.GetRequiredService<IHttpClientFactory>(), new BriefingService(Database, writer));
+            return new SettingsModel(Database, new AiModelSettingsService(Database, configuration),
+                new AiProviderRegistry(configuration, services.GetRequiredService<IHttpClientFactory>()), new BriefingService(Database, writer));
         }
 
         public void Dispose() { Database.Dispose(); Directory.Delete(_directory, true); }

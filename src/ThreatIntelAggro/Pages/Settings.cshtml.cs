@@ -3,7 +3,7 @@ using Microsoft.AspNetCore.Mvc.RazorPages;
 
 namespace ThreatIntelAggro.Pages;
 
-public sealed class SettingsModel(AppDatabase database, AiModelSettingsService aiModelSettings, IConfiguration configuration, IHttpClientFactory httpClientFactory, BriefingService briefings, HomeFeedRoute? homeRoute = null) : PageModel
+public sealed class SettingsModel(AppDatabase database, AiModelSettingsService aiModelSettings, AiProviderRegistry aiProviders, BriefingService briefings, HomeFeedRoute? homeRoute = null) : PageModel
 {
     public IReadOnlyList<Dictionary<string, string?>> BriefingFollows { get; private set; } = [];
     public IReadOnlyList<string> AvailableBriefingVendors { get; private set; } = [];
@@ -106,8 +106,7 @@ public sealed class SettingsModel(AppDatabase database, AiModelSettingsService a
 
     public async Task<IActionResult> OnPostRefreshModelsAsync(CancellationToken cancellationToken)
     {
-        var apiKey = configuration["OpenAI:ApiKey"] ?? Environment.GetEnvironmentVariable("OPENAI_API_KEY");
-        if (string.IsNullOrWhiteSpace(apiKey))
+        if (!aiProviders.IsConfigured(AiProviderIds.OpenAI))
         {
             Notice = "Add the OpenAI API key through deployment configuration before loading model IDs.";
             Load();
@@ -115,17 +114,12 @@ public sealed class SettingsModel(AppDatabase database, AiModelSettingsService a
         }
         try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, "https://api.openai.com/v1/models");
-            request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", apiKey);
-            using var response = await httpClientFactory.CreateClient("OpenAIModels").SendAsync(request, cancellationToken);
-            response.EnsureSuccessStatusCode();
-            using var document = System.Text.Json.JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellationToken));
-            AvailableModels = document.RootElement.GetProperty("data").EnumerateArray()
-                .Select(item => item.TryGetProperty("id", out var id) ? id.GetString() : null)
-                .Where(id => !string.IsNullOrWhiteSpace(id)).Select(id => id!).OrderBy(id => id, StringComparer.Ordinal).ToArray();
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromSeconds(20));
+            AvailableModels = await aiProviders.ListModelsAsync(AiProviderIds.OpenAI, timeout.Token);
             Notice = $"Loaded {AvailableModels.Count} model IDs. Choose one below or enter a deployment ID manually.";
         }
-        catch (Exception ex) when (ex is HttpRequestException or System.Text.Json.JsonException or TaskCanceledException)
+        catch (Exception ex) when (ex is HttpRequestException or System.Text.Json.JsonException or OperationCanceledException && !cancellationToken.IsCancellationRequested)
         {
             Notice = "Could not load model IDs from OpenAI. Check the credential and network, or enter a model/deployment ID manually.";
             Load();
@@ -293,7 +287,7 @@ public sealed class SettingsModel(AppDatabase database, AiModelSettingsService a
         DiagnosticsVisibleInput = DiagnosticsVisible;
         DefaultCoverageView = InboxCoverageSettings.ReadDefaultView(database);
         DefaultCoverageViewInput = DefaultCoverageView;
-        ApiKeyConfigured = !string.IsNullOrWhiteSpace(configuration["OpenAI:ApiKey"] ?? Environment.GetEnvironmentVariable("OPENAI_API_KEY"));
+        ApiKeyConfigured = aiProviders.IsConfigured(AiProviderIds.OpenAI);
         CurrentAiSettings = aiModelSettings.Read();
         if (!preserveAiInput)
         {
