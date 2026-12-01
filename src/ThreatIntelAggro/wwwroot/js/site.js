@@ -31,6 +31,19 @@
         control.disabled = groupItems.length === 0;
         control.checked = groupItems.length > 0 && selectedInGroup === groupItems.length;
         control.indeterminate = selectedInGroup > 0 && selectedInGroup < groupItems.length;
+        const readForm = control.closest('.article-group-card')?.querySelector('[data-group-read-form]');
+        if (readForm) {
+          const selectedIds = new Set(groupItems.filter(item => item.checked).map(item => item.value));
+          const targets = selectedInGroup > 0 ? groupItems.filter(item => item.checked) : groupItems;
+          for (const input of readForm.querySelectorAll('[data-group-read-id]')) {
+            input.disabled = selectedInGroup > 0 && !selectedIds.has(input.value);
+          }
+          const button = readForm.querySelector('button');
+          button.title = selectedInGroup > 0
+            ? `Mark ${selectedInGroup} selected article(s) in this group as read.`
+            : 'Mark all matching articles in this group as read.';
+          button.disabled = !targets.some(item => item.dataset.readState === '0');
+        }
       });
       actions.forEach(button => {
         const allSelectedEligible = selectedItems.length > 0 && selectedItems.every(item => {
