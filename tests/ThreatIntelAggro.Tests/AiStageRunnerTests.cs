@@ -78,6 +78,62 @@ public sealed class AiStageRunnerTests
     }
 
     [Fact]
+    public async Task A_row_saved_before_resume_handles_existed_is_polled_by_response_id_without_resubmitting()
+    {
+        // Given an in-progress row written by the previous version: a response ID, no resume handle
+        using var fixture = Fixture.Create();
+        SeedLegacyRow(fixture, "resp_legacy");
+        var handler = new CapturingHandler(request => request.Method == HttpMethod.Get ? Captured("openai-background-get-completed-with-sources") : throw new InvalidOperationException("A new request was submitted."));
+
+        // When the upgraded runner retries the stage
+        var result = await AiTestWiring.Runner(handler, fixture.Database, Config()).RunAsync(StageRequest(), CancellationToken.None);
+
+        // Then it polls the saved response, with search sources, and submits nothing
+        Assert.DoesNotContain(handler.Requests, x => x.Method == HttpMethod.Post);
+        var poll = Assert.Single(handler.Requests);
+        Assert.EndsWith("/responses/resp_legacy", poll.Uri.AbsolutePath);
+        Assert.Contains("web_search_call.action.sources", Uri.UnescapeDataString(poll.Uri.Query));
+        var row = fixture.Row();
+        Assert.Equal("completed", row["status"]);
+        Assert.Equal(result.Text, row["result_text"]);
+        Assert.Contains("https://", row["search_citations_json"]);
+    }
+
+    [Fact]
+    public async Task A_row_saved_before_resume_handles_existed_is_resubmitted_once_after_a_404()
+    {
+        using var fixture = Fixture.Create();
+        SeedLegacyRow(fixture, "resp_legacy");
+        var handler = new CapturingHandler(request => request.Method == HttpMethod.Get ? NotFound() : Json(Response("completed", Research)));
+
+        await AiTestWiring.Runner(handler, fixture.Database, Config()).RunAsync(StageRequest(), CancellationToken.None);
+
+        Assert.Equal(1, handler.Requests.Count(x => x.Method == HttpMethod.Get));
+        Assert.Equal(1, handler.Requests.Count(x => x.Method == HttpMethod.Post));
+        Assert.Equal("completed", fixture.Row()["status"]);
+    }
+
+    [Fact]
+    public async Task A_provider_error_body_reaches_briefing_diagnostics_in_full()
+    {
+        // Given a provider error body longer than the 1,200-character message snippet, with line breaks
+        using var fixture = Fixture.Create(seedStageArticle: false);
+        var config = Config();
+        var settings = new AiModelSettingsService(fixture.Database, config);
+        settings.Save(new AiModelSettings("fixture-model", "high"));
+        var body = "{\"error\":{\n  \"message\": \"" + new string('x', 3000) + "\",\n  \"type\": \"invalid_request_error\"\n},\"tail\":\"END-OF-BODY\"}";
+        var handler = new CapturingHandler(_ => new HttpResponseMessage(HttpStatusCode.BadRequest) { Content = new StringContent(body, Encoding.UTF8, "application/json") });
+
+        // When the briefing request fails and the failure is recorded as BriefingService records it
+        var error = await Assert.ThrowsAsync<BriefingGenerationException>(() =>
+            new AiBriefingWriter(AiTestWiring.Runner(handler, fixture.Database, config), config, settings, NullLogger<AiBriefingWriter>.Instance).WriteAsync("prompt", [], [], CancellationToken.None));
+        AnalysisDiagnostics.RecordBriefing(fixture.Database, DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow, error.Message, error.RawOutput);
+
+        // Then the retained diagnostic keeps the original body, formatting and tail included
+        Assert.Equal(body, fixture.Database.Query("SELECT raw_output FROM analysis_diagnostics").Single()["raw_output"]);
+    }
+
+    [Fact]
     public async Task A_cancelled_response_keeps_the_existing_error_text()
     {
         using var fixture = Fixture.Create();
@@ -277,6 +333,11 @@ public sealed class AiStageRunnerTests
         var seed = new CapturingHandler(_ => { discard.CancelAfter(TimeSpan.FromMilliseconds(300)); return Json(Response("queued")); });
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => AiTestWiring.Runner(seed, fixture.Database, config).RunAsync(StageRequest(), discard.Token));
     }
+
+    // The row the previous version left for a background response that was still running at upgrade time.
+    private static void SeedLegacyRow(Fixture fixture, string responseId) =>
+        fixture.Database.Execute("INSERT INTO analysis_responses(article_id,stage_key,response_id,status,search_citations_json,updated_utc,requested_model,reasoning_effort,config_revision) VALUES(1,?,?,'in_progress','[]',?,'gpt-6-luna','low',1)",
+            Stage, responseId, DateTimeOffset.UtcNow.ToString("O"));
 
     private static AiStageRequest StageRequest() => new(Stage, AiProviderIds.OpenAI, "gpt-6-luna", "low", "Research this article.", "{\"title\":\"fixture\"}")
     {

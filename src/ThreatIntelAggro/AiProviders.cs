@@ -53,6 +53,9 @@ public sealed class AiProviderRegistry(IConfiguration configuration, IHttpClient
         _ => throw new InvalidOperationException($"AI provider '{provider}' is not supported.")
     };
 
+    /// <summary>The OpenAI Responses client itself, for fetching a stored response by ID (rows saved before resume handles existed).</summary>
+    public ResponsesClient GetOpenAIResponsesClient() => OpenAIClientFor().GetResponsesClient();
+
     public async Task<IReadOnlyList<string>> ListModelsAsync(string provider, CancellationToken cancellationToken)
     {
         if (provider != AiProviderIds.OpenAI) throw new InvalidOperationException($"AI provider '{provider}' is not supported.");
@@ -210,12 +213,20 @@ public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, 
         if (reusable) return StoredResult(existing!);
 
         var client = providers.GetChatClient(request.Provider);
-        // Old rows carry a response_id but no resume_handle; they are not resumable and are resubmitted.
-        var resumeHandle = existing?["resume_handle"];
-        if (!string.IsNullOrWhiteSpace(resumeHandle) && existing?["status"] is not ("failed" or "completed"))
+        if (existing is not null && existing["status"] is not ("failed" or "completed"))
         {
-            var resumed = await PollAsync(client, request, resumeHandle, ct);
-            if (resumed is not null) return resumed;
+            var resumeHandle = existing["resume_handle"];
+            var savedResponseId = existing["response_id"];
+            // Rows saved before resume handles existed carry only the response ID. That response may still be
+            // running or already complete, so it is polled by ID instead of paying for a new one.
+            var poll = !string.IsNullOrWhiteSpace(resumeHandle) ? ContinuationPoll(client, resumeHandle)
+                : !string.IsNullOrWhiteSpace(savedResponseId) && request.Provider == AiProviderIds.OpenAI ? ResponseIdPoll(savedResponseId)
+                : null;
+            if (poll is not null)
+            {
+                var resumed = await PollAsync(request, poll, ct);
+                if (resumed is not null) return resumed;
+            }
         }
 
         var configuredCap = providers.ConfiguredMaxOutputTokens(request.Provider);
@@ -232,7 +243,7 @@ public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, 
             if (state.Status is "queued" or "in_progress")
             {
                 if (handle is null) throw new InvalidOperationException("OpenAI accepted no background response ID; retry the analysis.");
-                var result = await PollAsync(client, request, handle, ct);
+                var result = await PollAsync(request, ContinuationPoll(client, handle), ct);
                 return result ?? await RunPersistedAsync(request, maxOutputTokensOverride, ct);
             }
             return HandleFinalState(submitted, state, request);
@@ -243,10 +254,22 @@ public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, 
         }
     }
 
-    private async Task<AiStageResult?> PollAsync(IChatClient client, AiStageRequest request, string resumeHandle, CancellationToken ct)
+    private static Func<CancellationToken, Task<ChatResponse>> ContinuationPoll(IChatClient client, string resumeHandle)
+    {
+        var token = ResponseContinuationToken.FromBytes(Convert.FromBase64String(resumeHandle));
+        return callToken => client.GetResponseAsync([], new ChatOptions { ContinuationToken = token }, callToken);
+    }
+
+    // GET /responses/{id} through the same pipeline, so the search-sources include and raw body capture still apply.
+    private Func<CancellationToken, Task<ChatResponse>> ResponseIdPoll(string responseId)
+    {
+        var responses = providers.GetOpenAIResponsesClient();
+        return async callToken => (await responses.GetResponseAsync(responseId, cancellationToken: callToken)).Value.AsChatResponse();
+    }
+
+    private async Task<AiStageResult?> PollAsync(AiStageRequest request, Func<CancellationToken, Task<ChatResponse>> poll, CancellationToken ct)
     {
         var (articleId, stageKey) = (request.Persistence!.ArticleId, request.StageKey);
-        var token = ResponseContinuationToken.FromBytes(Convert.FromBase64String(resumeHandle));
         var delays = new[] { 2, 4, 8, 15, 30 };
         var started = DateTimeOffset.UtcNow;
         var attempt = 0;
@@ -255,7 +278,7 @@ public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, 
             await Task.Delay(TimeSpan.FromSeconds(delays[Math.Min(attempt++, delays.Length - 1)]), ct);
             ChatResponse polled;
             string? polledBody;
-            try { (polled, polledBody) = await SendAsync(request, callToken => client.GetResponseAsync([], new ChatOptions { ContinuationToken = token }, callToken), ct); }
+            try { (polled, polledBody) = await SendAsync(request, poll, ct); }
             catch (AiProviderException ex) when (ex.StatusCode == HttpStatusCode.NotFound)
             {
                 db.Execute("UPDATE analysis_responses SET response_id=NULL,resume_handle=NULL,status='failed',error=?,updated_utc=? WHERE article_id=? AND stage_key=?", "The saved OpenAI background response expired before completion; a fresh response will be submitted.", Now(), articleId, stageKey);
@@ -267,7 +290,8 @@ public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, 
                 continue;
             }
             var state = ResponseState.From(polled, polledBody);
-            db.Execute("UPDATE analysis_responses SET status=?,actual_model=COALESCE(?,actual_model),updated_utc=? WHERE article_id=? AND stage_key=?", state.Status, polled.ModelId, Now(), articleId, stageKey);
+            var handle = polled.ContinuationToken is { } next ? Convert.ToBase64String(next.ToBytes().Span) : null;
+            db.Execute("UPDATE analysis_responses SET status=?,actual_model=COALESCE(?,actual_model),resume_handle=COALESCE(?,resume_handle),updated_utc=? WHERE article_id=? AND stage_key=?", state.Status, polled.ModelId, handle, Now(), articleId, stageKey);
             if (state.Status is "queued" or "in_progress") continue;
             return HandleFinalState(polled, state, request);
         }
@@ -382,12 +406,14 @@ public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, 
             return new AiProviderException($"AI provider '{provider}' request for stage '{stage}' failed: {FailureKind(ex)}.", null);
         var status = (HttpStatusCode)ex.Status;
         var requestId = response.Headers.TryGetValue("x-request-id", out var id) ? Limit(id ?? "", 160) : response.Headers.TryGetValue("request-id", out var otherId) ? Limit(otherId ?? "", 160) : "";
-        string body;
-        try { body = CleanDiagnosticSnippet(response.Content.ToString(), 1200); } catch (InvalidOperationException) { body = ""; }
+        // The original body goes to diagnostics, which apply their own retention limit; the message gets a cleaned snippet.
+        string rawBody;
+        try { rawBody = response.Content.ToString(); } catch (InvalidOperationException) { rawBody = ""; }
+        var body = CleanDiagnosticSnippet(rawBody, 1200);
         var details = $"AI provider '{provider}' request for stage '{stage}' returned HTTP {ex.Status} {response.ReasonPhrase}.";
         if (!string.IsNullOrWhiteSpace(requestId)) details += $" Request ID: {requestId}.";
         if (!string.IsNullOrWhiteSpace(body)) details += $" Response body: {body}";
-        return new AiProviderException(details, status, body);
+        return new AiProviderException(details, status, string.IsNullOrEmpty(rawBody) ? null : rawBody);
     }
 
     private static string FailureKind(Exception ex)
