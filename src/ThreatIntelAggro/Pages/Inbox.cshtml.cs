@@ -249,7 +249,7 @@ public class InboxModel(AppDatabase database, AnalysisService analyzer, ArticleG
 
     public IActionResult OnPostBulk(string? operation, string? returnState, string? search, string? industry, string? vendor, string? mitre, string? threatActor, bool filtersOpen, string? category, string? sort, bool followedOnly = false, string? groupView = "articles", bool showIgnoredGroups = false)
     {
-        var ids = SelectedIds.Distinct().Where(id => id > 0).Take(100).ToArray();
+        var ids = SelectedIds.Distinct().Where(id => id > 0).Take(operation is "read" or "unread" ? int.MaxValue : 100).ToArray();
         var changed = 0;
         foreach (var id in ids)
         {

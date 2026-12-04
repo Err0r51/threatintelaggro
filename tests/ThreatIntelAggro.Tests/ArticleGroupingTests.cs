@@ -184,6 +184,47 @@ public sealed class ArticleGroupingTests
         Assert.Equal("Unrelated operations note", page.Articles[0]["title"]);
     }
 
+    [Fact]
+    public async Task Group_read_marks_only_matching_members_and_preserves_filters()
+    {
+        using var fixture = DatabaseFixture.Create();
+        var db = fixture.Database;
+        var first = InsertArticle(db, "CVE-2026-13579 matching first", "Report.", "https://example.test/one", DateTimeOffset.UtcNow);
+        var second = InsertArticle(db, "CVE-2026-13579 matching second", "Report.", "https://example.test/two", DateTimeOffset.UtcNow);
+        var hidden = InsertArticle(db, "CVE-2026-13579 other coverage", "Report.", "https://example.test/three", DateTimeOffset.UtcNow);
+        var outside = InsertArticle(db, "Separate report", "Unrelated.", "https://example.test/four", DateTimeOffset.UtcNow);
+        var grouping = new ArticleGroupingService(db);
+        grouping.Reconcile();
+        var page = new InboxModel(db, null!, grouping) { State = "all", GroupView = "topics", Search = "matching" };
+        await page.OnGetAsync();
+        page.SelectedIds = page.ArticleGroups.Single().MatchingMembers.Select(member => long.Parse(member["id"]!)).ToList();
+
+        var result = Assert.IsType<RedirectToPageResult>(page.OnPostBulk("read", "all", "matching", null, null, null, null, true, null, "recent", false, "topics", true));
+
+        Assert.Equal("topics", result.RouteValues!["groupView"]);
+        Assert.Equal("matching", result.RouteValues["search"]);
+        Assert.Equal(true, result.RouteValues["showIgnoredGroups"]);
+        Assert.Equal(2, db.ScalarInt("SELECT COUNT(*) FROM articles WHERE is_read=1"));
+        Assert.Equal(0, db.ScalarInt("SELECT is_read FROM articles WHERE id=?", hidden));
+        Assert.Equal(0, db.ScalarInt("SELECT is_read FROM articles WHERE id=?", outside));
+        db.SetArticleReadState(first, false);
+        db.SetArticleReadState(second, false);
+        page.SelectedIds = [first];
+        page.OnPostBulk("read", "all", "matching", null, null, null, null, true, null, "recent");
+        Assert.Equal(1, db.ScalarInt("SELECT is_read FROM articles WHERE id=?", first));
+        Assert.Equal(0, db.ScalarInt("SELECT is_read FROM articles WHERE id=?", second));
+    }
+
+    [Fact]
+    public void Read_handles_all_members_of_large_groups()
+    {
+        using var fixture = DatabaseFixture.Create();
+        var ids = Enumerable.Range(1, 101).Select(index => InsertArticle(fixture.Database, $"Report {index}", "Report.", $"https://example.test/{index}", DateTimeOffset.UtcNow)).ToList();
+        var page = new InboxModel(fixture.Database, null!) { SelectedIds = ids };
+        page.OnPostBulk("read", "all", null, null, null, null, null, false, null, "recent");
+        Assert.Equal(101, fixture.Database.ScalarInt("SELECT COUNT(*) FROM articles WHERE is_read=1"));
+    }
+
     private static long InsertArticle(AppDatabase db, string title, string summary, string url, DateTimeOffset published, string? campaigns = null, bool verified = false)
     {
         db.Execute("INSERT INTO articles(feed_title,title,url,summary,published_utc,first_seen_utc,ai_status,analysis_json,evidence_verified) VALUES(?,?,?,?,?,?,'analyzed',?,?)",
