@@ -1,0 +1,178 @@
+{
+  "_capture": "captured from OpenAI Responses API, 2026-11-30; trimmed: the echoed instructions, schema (text), tools and tool_usage removed, and each web_search_call keeps its first 3 sources",
+  "request": {
+    "method": "GET",
+    "id": "<id from post>",
+    "query": "include[]=web_search_call.action.sources"
+  },
+  "http_status": 200,
+  "request_id": "req_fc17b99b90a342a7974f55486e7d3377",
+  "body": {
+    "id": "resp_03541982ffb76351006b0d9cdde1dc87d2aa7071b588a11f41",
+    "object": "response",
+    "created_at": 1796054238,
+    "status": "completed",
+    "access_programs": null,
+    "background": true,
+    "billing": {
+      "payer": "developer"
+    },
+    "completed_at": 1796054284,
+    "error": null,
+    "frequency_penalty": 0.0,
+    "image": {
+      "context_compression": "disabled"
+    },
+    "incomplete_details": null,
+    "input_transformations": [],
+    "max_output_tokens": 32000,
+    "max_tool_calls": null,
+    "model": "gpt-6-luna",
+    "moderation": null,
+    "output": [
+      {
+        "id": "ws_03541982ffb76351006b0d9ce7bdb887d2be704cab285c10b8",
+        "type": "web_search_call",
+        "status": "completed",
+        "action": {
+          "type": "search",
+          "queries": [
+            "site:cisa.gov/news-events/alerts/2025/01/07/cisa-adds-one-known-exploited-vulnerability-catalog \"CISA Adds\"",
+            "\"CISA Adds Known Exploited Vulnerabilities to Catalog\"",
+            "site:cisa.gov \"2025/01/07\" \"Known Exploited Vulnerabilities Catalog\""
+          ],
+          "query": "site:cisa.gov/news-events/alerts/2025/01/07/cisa-adds-one-known-exploited-vulnerability-catalog \"CISA Adds\"",
+          "sources": [
+            {
+              "type": "url",
+              "url": "https://www.cyberscotland.com/wp-content/uploads/2024/07/SC3-Daily-threat-bulletin-6-June-2024.pdf"
+            },
+            {
+              "type": "url",
+              "url": "https://content.govdelivery.com/accounts/USDHSCISA/bulletins/4268cc5"
+            },
+            {
+              "type": "url",
+              "url": "https://content.govdelivery.com/accounts/USDHSCISA/bulletins/42dab68"
+            }
+          ]
+        }
+      },
+      {
+        "id": "ws_03541982ffb76351006b0d9cf04e3887d2afd62aedeadd47fe",
+        "type": "web_search_call",
+        "status": "completed",
+        "action": {
+          "type": "search",
+          "queries": [
+            "\"CVE-2025-0282\" CISA January 8 2025 Ivanti KEV",
+            "\"CVE-2024-41713\" \"CVE-2024-55550\" CISA January 7 2025 advisory Mitel",
+            "site:ivanti.com CVE-2025-0282 January 2025",
+            "site:github.com CVE-2025-0282 OR CVE-2024-41713 OR CVE-2024-55550"
+          ],
+          "query": "\"CVE-2025-0282\" CISA January 8 2025 Ivanti KEV",
+          "sources": [
+            {
+              "type": "url",
+              "url": "https://www.techradar.com/pro/security/ivanti-patches-serious-connect-secure-flaw"
+            },
+            {
+              "type": "url",
+              "url": "https://www.scworld.com/news/cisa-adds-mitel-and-oracle-bugs-to-exploited-vulnerabilities-list"
+            },
+            {
+              "type": "url",
+              "url": "https://www.csa.gov.sg/alerts-and-advisories/alerts/al-2025-001/"
+            }
+          ]
+        }
+      },
+      {
+        "id": "rs_03541982ffb76351006b0d9cf8c0f087d287245d58191371c6",
+        "type": "reasoning",
+        "content": [],
+        "summary": []
+      },
+      {
+        "id": "ws_03541982ffb76351006b0d9cfa820c87d2bfb0afb3b30fee67",
+        "type": "web_search_call",
+        "status": "completed",
+        "action": {
+          "type": "search",
+          "queries": [
+            "site:cisa.gov/news-events/alerts/2025/01/07/cisa-adds-three-known-exploited-vulnerabilities-catalog",
+            "site:mitel.com/support/security-advisories MISA-2024-0029",
+            "site:cisa.gov/news-events/alerts/2025/01/08/cisa-adds-one-vulnerability-kev-catalog"
+          ],
+          "query": "site:cisa.gov/news-events/alerts/2025/01/07/cisa-adds-three-known-exploited-vulnerabilities-catalog",
+          "sources": [
+            {
+              "type": "url",
+              "url": "https://www.cisa.gov/sites/default/files/2024-12/Playbook%20for%20Strengthening%20Cybersecurity%20in%20Federal%20Grant%20Programs%20508.pdf"
+            },
+            {
+              "type": "url",
+              "url": "https://www.mitel.com/support/security-advisories/mitel-product-security-advisory-misa-2024-0029"
+            },
+            {
+              "type": "url",
+              "url": "https://www.mitel.com/support/security-advisories"
+            }
+          ]
+        }
+      },
+      {
+        "id": "msg_03541982ffb76351006b0d9d05725c87d2afce27834453a1b2",
+        "type": "message",
+        "status": "completed",
+        "content": [
+          {
+            "type": "output_text",
+            "annotations": [],
+            "logprobs": [],
+            "text": "{\"related_sources\":[{\"kind\":\"related_report\",\"title\":\"CISA Adds Three Known Exploited Vulnerabilities to Catalog\",\"url\":\"https://www.cisa.gov/news-events/alerts/2025/01/07/cisa-adds-three-known-exploited-vulnerabilities-catalog\"},{\"kind\":\"related_report\",\"title\":\"Mitel Product Security Advisory MISA-2024-0029 | Mitel\",\"url\":\"https://www.mitel.com/support/security-advisories/mitel-product-security-advisory-misa-2024-0029\"},{\"kind\":\"related_report\",\"title\":\"Active exploitation affecting Mitel MiCollab\",\"url\":\"https://www.ncsc.govt.nz/alerts/active-exploitation-affecting-mitel-micollab/\"},{\"kind\":\"related_report\",\"title\":\"CISA adds Mitel and Oracle bugs to exploited vulnerabilities list\",\"url\":\"https://www.scworld.com/news/cisa-adds-mitel-and-oracle-bugs-to-exploited-vulnerabilities-list\"},{\"kind\":\"related_report\",\"title\":\"December 17 Advisory: PoC Exploit Available for Mitel MiCollab VoIP Platform [CVE-2024-35286, CVE-2024-41713, CVE-2024-55550]\",\"url\":\"https://censys.com/advisory/cve-2024-35286\"},{\"kind\":\"related_report\",\"title\":\"Exploitation of critical path traversal vulnerability (CVE-2024-41713) and 0-day path traversal vulnerability (CVE-2024-55550) in Mitel MiCollab\",\"url\":\"https://digital.nhs.uk/cyber-alerts/2024/cc-4588\"},{\"kind\":\"document\",\"title\":\"CISA/CERT-EU Alerts & Advisories (January 2025 PDF)\",\"url\":\"https://moj.gov.gr/wp-content/uploads/2025/01/14012025_CVEs-CISA_Alerts-News.pdf\"},{\"kind\":\"related_report\",\"title\":\"CISA Adds One Vulnerability to the KEV Catalog (January 8, 2025)\",\"url\":\"https://www.cisa.gov/news-events/alerts/2025/01/08/cisa-adds-one-vulnerability-kev-catalog\"},{\"kind\":\"related_report\",\"title\":\"Active Exploitation of Critical Zero-Day Vulnerability in Ivanti Connect Secure\",\"url\":\"https://www.csa.gov.sg/alerts-and-advisories/alerts/al-2025-001/\"},{\"kind\":\"code\",\"title\":\"GitHub - watchtowrlabs/CVE-2025-0282\",\"url\":\"https://github.com/watchtowrlabs/CVE-2025-0282\"},{\"kind\":\"document\",\"title\":\"CISA Malware Analysis Report: RESURGE Malware Associated with Ivanti Connect Secure\",\"url\":\"https://www.cisa.gov/sites/default/files/2025-03/MAR-25993211.r1.v1.CLEAR_.pdf\"}],\"search_excerpts\":[{\"excerpt\":\"CISA Adds Known Exploited Vulnerabilities to Catalog\",\"title\":\"CISA/CERT-EU Alerts & Advisories\",\"url\":\"https://moj.gov.gr/wp-content/uploads/2025/01/14012025_CVEs-CISA_Alerts-News.pdf\"},{\"excerpt\":\"CVE-2024-41713 Mitel MiCollab Path Traversal Vulnerability<br>CVE-2024-55550 Mitel MiCollab Path Traversal Vulnerability<br>CVE-2020-2883 Oracle WebLogic Server Unspecified Vulnerability<br>CVE-2025-0282 Ivanti Connect Secure Vulnerability\",\"title\":\"CISA/CERT-EU Alerts & Advisories\",\"url\":\"https://moj.gov.gr/wp-content/uploads/2025/01/14012025_CVEs-CISA_Alerts-News.pdf\"},{\"excerpt\":\"https://www.cisa.gov/news-events/alerts/2025/01/07/cisa-adds-three-known-exploited-vulnerabilities-catalog<br>https://www.cisa.gov/news-events/alerts/2025/01/08/cisa-adds-one-vulnerability-kev-catalog\",\"title\":\"CISA/CERT-EU Alerts & Advisories\",\"url\":\"https://moj.gov.gr/wp-content/uploads/2025/01/14012025_CVEs-CISA_Alerts-News.pdf\"},{\"excerpt\":\"The Cybersecurity and Infrastructure Security Agency (CISA) on Jan. 7 added three bugs to its Known Exploited Vulnerabilities (KEV) catalog, two that affected the Mitel MiCollab communications and collaboration platform, and an Oracle WebLogic Server bug from 2020.\",\"title\":\"CISA adds Mitel and Oracle bugs to exploited vulnerabilities list\",\"url\":\"https://www.scworld.com/news/cisa-adds-mitel-and-oracle-bugs-to-exploited-vulnerabilities-list\"},{\"excerpt\":\"CVE-2024-41713 and CVE-2024-55550 were added to CISA\u2019s list of known exploited vulnerabilities on January 7, 2025.\",\"title\":\"December 17 Advisory: PoC Exploit Available for Mitel MiCollab VoIP Platform [CVE-2024-35286, CVE-2024-41713, CVE-2024-55550]\",\"url\":\"https://censys.com/advisory/cve-2024-35286\"}]}"
+          }
+        ],
+        "phase": "final_answer",
+        "role": "assistant"
+      }
+    ],
+    "parallel_tool_calls": true,
+    "presence_penalty": 0.0,
+    "previous_response_id": null,
+    "prompt_cache_key": null,
+    "prompt_cache_retention": "24h",
+    "reasoning": {
+      "context": "all_turns",
+      "effort": "low",
+      "mode": "standard",
+      "summary": null
+    },
+    "safety_identifier": null,
+    "service_tier": "default",
+    "store": false,
+    "temperature": 1.0,
+    "tool_choice": "required",
+    "top_logprobs": 0,
+    "top_p": 0.98,
+    "truncation": "disabled",
+    "usage": {
+      "input_tokens": 27672,
+      "input_tokens_details": {
+        "cache_write_tokens": 4742,
+        "cache_write_tokens_details": {
+          "ttl_12h_tokens": 0,
+          "ttl_30m_tokens": 4742
+        },
+        "cached_tokens": 0
+      },
+      "output_tokens": 1647,
+      "output_tokens_details": {
+        "reasoning_tokens": 530
+      },
+      "total_tokens": 29319
+    },
+    "user": null,
+    "metadata": {}
+  }
+}

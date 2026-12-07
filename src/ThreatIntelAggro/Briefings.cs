@@ -142,8 +142,15 @@ public sealed class BriefingGenerationException(string message, string? rawOutpu
     public string? RawOutput { get; } = rawOutput;
 }
 
-public sealed class OpenAiBriefingWriter(IHttpClientFactory clients, IConfiguration configuration, AiModelSettingsService settings) : IBriefingWriter
+public sealed class AiBriefingWriter(AiStageRunner runner, IConfiguration configuration, AiModelSettingsService settings, ILogger<AiBriefingWriter> log) : IBriefingWriter
 {
+    private static readonly JsonObject BriefingSchema = new()
+    {
+        ["type"] = "object", ["additionalProperties"] = false, ["required"] = new JsonArray("title", "executive_summary", "detection_summary", "ioc_summary"), ["properties"] = new JsonObject {
+            ["title"] = new JsonObject { ["type"] = "string" }, ["executive_summary"] = new JsonObject { ["type"] = "string" }, ["detection_summary"] = new JsonObject { ["type"] = "string" }, ["ioc_summary"] = new JsonObject { ["type"] = "string" }
+        }
+    };
+
     public async Task<BriefingDraft> WriteAsync(string prompt, IReadOnlyList<BriefingArticle> articles, IReadOnlyList<Dictionary<string, string?>> detections, CancellationToken ct)
     {
         if (configuration.GetValue<bool>("Briefing:MockProvider"))
@@ -151,39 +158,31 @@ public sealed class OpenAiBriefingWriter(IHttpClientFactory clients, IConfigurat
                 $"{articles.Count} applicable article(s) matched followed vendors, industries, or products. " + string.Join(" ", articles.Take(3).Select(a => a.ExecutiveSummary.Length > 0 ? a.ExecutiveSummary : a.Summary)),
                 detections.Count == 0 ? "No detection drafts were linked to the applicable articles." : string.Join("; ", detections.Select(x => x["alert_title"])),
                 string.Join("; ", articles.Select(a => a.IocSummary).Where(x => x.Length > 0).Distinct()) is { Length: > 0 } iocs ? iocs : "No supported IOCs were reported in the applicable article analyses.");
-        var key = configuration["OpenAI:ApiKey"] ?? Environment.GetEnvironmentVariable("OPENAI_API_KEY");
-        if (string.IsNullOrWhiteSpace(key)) throw new InvalidOperationException("Briefing generation needs an OpenAI credential, or configure a mock provider for local development.");
+        if (!runner.Providers.IsConfigured(AiProviderIds.OpenAI)) throw new InvalidOperationException("Briefing generation needs an OpenAI credential, or configure a mock provider for local development.");
         var ai = settings.Read();
         if (!ai.IsConfigured) throw new InvalidOperationException("Choose a configured AI model in Settings before generating briefings.");
         var input = JsonSerializer.Serialize(new { articles, detections = detections.Select(d => new { title = d["alert_title"], description = d["description"], severity = d["severity"], article = d["article_title"] }) });
-        var payload = new JsonObject
-        {
-            ["model"] = ai.Model, ["instructions"] = prompt, ["input"] = input, ["store"] = false,
-            ["max_output_tokens"] = 4000,
-            ["text"] = new JsonObject { ["format"] = new JsonObject { ["type"] = "json_schema", ["name"] = "daily_threat_briefing", ["strict"] = true,
-                ["schema"] = new JsonObject { ["type"] = "object", ["additionalProperties"] = false, ["required"] = new JsonArray("title", "executive_summary", "detection_summary", "ioc_summary"), ["properties"] = new JsonObject {
-                    ["title"] = new JsonObject { ["type"] = "string" }, ["executive_summary"] = new JsonObject { ["type"] = "string" }, ["detection_summary"] = new JsonObject { ["type"] = "string" }, ["ioc_summary"] = new JsonObject { ["type"] = "string" }
-                } } }
-        } };
-        if (ai.Effort.Length > 0) payload["reasoning"] = new JsonObject { ["effort"] = ai.Effort };
-        using var request = new HttpRequestMessage(HttpMethod.Post, "https://api.openai.com/v1/responses") { Content = new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json") };
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
-        using var response = await clients.CreateClient("BriefingAI").SendAsync(request, ct);
-        var responseBody = await response.Content.ReadAsStringAsync(ct);
-        if (!response.IsSuccessStatusCode) throw new BriefingGenerationException($"OpenAI briefing request failed with HTTP {(int)response.StatusCode}.", responseBody);
-        string? outputText = null;
+        AiStageResult result;
         try
         {
-            using var doc = JsonDocument.Parse(responseBody);
-            outputText = doc.RootElement.GetProperty("output").EnumerateArray().SelectMany(o => o.GetProperty("content").EnumerateArray()).First(c => c.TryGetProperty("type", out var t) && t.GetString() == "output_text").GetProperty("text").GetString();
-            if (outputText is null) throw new InvalidOperationException("OpenAI returned no briefing output text.");
-            using var result = JsonDocument.Parse(outputText); var root = result.RootElement;
+            result = await runner.RunAsync(new AiStageRequest("briefing-generation", AiProviderIds.OpenAI, ai.Model, ai.Effort.Length > 0 ? ai.Effort : null, prompt, input)
+            {
+                Schema = BriefingSchema, SchemaName = "daily_threat_briefing", MaxOutputTokens = 4000, RequestTimeout = TimeSpan.FromMinutes(2)
+            }, ct);
+        }
+        catch (AiProviderException ex) when (ex.StatusCode is { } status)
+        {
+            throw new BriefingGenerationException($"AI provider '{AiProviderIds.OpenAI}' briefing request failed with HTTP {(int)status}.", ex.ResponseBody, ex);
+        }
+        log.LogInformation("Briefing generated with provider {Provider}, model {Model}; input tokens {InputTokens}, output tokens {OutputTokens}", AiProviderIds.OpenAI, result.ActualModel ?? ai.Model, result.InputTokens, result.OutputTokens);
+        try
+        {
+            using var parsed = JsonDocument.Parse(result.Text); var root = parsed.RootElement;
             return new BriefingDraft(root.GetProperty("title").GetString() ?? "Daily threat briefing", root.GetProperty("executive_summary").GetString() ?? "", root.GetProperty("detection_summary").GetString() ?? "", root.GetProperty("ioc_summary").GetString() ?? "");
         }
-        catch (BriefingGenerationException) { throw; }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException or InvalidCastException)
         {
-            throw new BriefingGenerationException($"Briefing response could not be parsed: {ex.Message}", outputText ?? responseBody, ex);
+            throw new BriefingGenerationException($"Briefing response could not be parsed: {ex.Message}", result.Text, ex);
         }
     }
 }

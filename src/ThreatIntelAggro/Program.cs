@@ -43,13 +43,14 @@ builder.Services.AddSingleton<ManualJobs>();
 builder.Services.AddHostedService(services => services.GetRequiredService<ManualJobs>());
 builder.Services.AddSingleton<AiModelSettingsService>();
 builder.Services.AddSingleton<ArticleGroupingService>();
-builder.Services.AddSingleton<OpenAiArticleGroupNameGenerator>();
-builder.Services.AddHttpClient("ArticleGroupNames", client => client.Timeout = TimeSpan.FromSeconds(30));
+builder.Services.AddHttpClient(AiProviderRegistry.OpenAIHttpClientName, client => client.Timeout = Timeout.InfiniteTimeSpan);
+builder.Services.AddSingleton<AiProviderRegistry>();
+builder.Services.AddSingleton<AiStageRunner>();
+builder.Services.AddSingleton<AiArticleGroupNameGenerator>();
 builder.Services.AddHostedService<ArticleGroupingWorker>();
-builder.Services.AddSingleton<IBriefingWriter, OpenAiBriefingWriter>();
+builder.Services.AddSingleton<IBriefingWriter, AiBriefingWriter>();
 builder.Services.AddScoped<BriefingService>();
 builder.Services.AddHostedService<BriefingScheduler>();
-builder.Services.AddHttpClient("BriefingAI", client => client.Timeout = TimeSpan.FromMinutes(2));
 builder.Services.AddSingleton<BackupManager>();
 builder.Services.AddHostedService<BackupWorker>();
 builder.Services.AddSingleton<SafePublicFetcher>();
@@ -63,7 +64,6 @@ builder.Services.AddHttpClient<AnalysisService>(client =>
     client.DefaultRequestHeaders.UserAgent.ParseAdd("ThreatIntelAggro/0.1 (+self-hosted research console)");
 }).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false, PooledConnectionLifetime = TimeSpan.FromMinutes(10) });
 builder.Services.AddHttpClient(nameof(M365EndpointUpdater), client => client.Timeout = TimeSpan.FromSeconds(30));
-builder.Services.AddHttpClient("OpenAIModels", client => client.Timeout = TimeSpan.FromSeconds(20));
 if (!builder.Configuration.GetValue<bool>("ThreatIntelAggro:DisableExternalWorkers"))
 {
     builder.Services.AddHostedService<FeedScheduler>();

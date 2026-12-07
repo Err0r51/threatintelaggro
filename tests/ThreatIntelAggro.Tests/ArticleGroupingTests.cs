@@ -131,7 +131,7 @@ public sealed class ArticleGroupingTests
         var candidates = grouping.Build(ReadArticles(db), "topics");
         var handler = new NamingResponseHandler();
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["OpenAI:ApiKey"] = "fixture-key" }).Build();
-        var generator = new OpenAiArticleGroupNameGenerator(new SingleClientFactory(handler), configuration, grouping, NullLogger<OpenAiArticleGroupNameGenerator>.Instance);
+        var generator = new AiArticleGroupNameGenerator(AiTestWiring.Runner(handler, db, configuration), grouping, NullLogger<AiArticleGroupNameGenerator>.Instance);
 
         var named = await generator.EnsureNamesAsync(candidates, CancellationToken.None);
 
@@ -250,9 +250,9 @@ public sealed class ArticleGroupingTests
             RequestBody = await request.Content!.ReadAsStringAsync(cancellationToken);
             using var payload = JsonDocument.Parse(RequestBody);
             Assert.Equal("Bearer", request.Headers.Authorization?.Scheme);
-            var key = JsonDocument.Parse(payload.RootElement.GetProperty("input").GetString()!).RootElement[0].GetProperty("key").GetString();
+            var key = JsonDocument.Parse(payload.RootElement.GetProperty("input")[0].GetProperty("content")[0].GetProperty("text").GetString()!).RootElement[0].GetProperty("key").GetString();
             var text = JsonSerializer.Serialize(new { groups = new[] { new { key, label = "Acme Gateway authentication issue" } } });
-            var response = JsonSerializer.Serialize(new { output = new[] { new { content = new[] { new { type = "output_text", text } } } } });
+            var response = JsonSerializer.Serialize(new { output = new[] { new { type = "message", role = "assistant", content = new[] { new { type = "output_text", text } } } } });
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(response, Encoding.UTF8, "application/json") };
         }
     }

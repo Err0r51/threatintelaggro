@@ -40,7 +40,7 @@ public sealed class ScreenshotAnalysisTests
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["OpenAI:ApiKey"] = "fixture" }).Build();
         var settings = new AiModelSettingsService(db, config);
         settings.Save(new AiModelSettings("gpt-6-luna", "high"));
-        var service = new AnalysisService(http, fetcher, db, config, NullLogger<AnalysisService>.Instance, settings);
+        var service = new AnalysisService(http, fetcher, db, config, NullLogger<AnalysisService>.Instance, settings, AiTestWiring.Runner(handler, db, config));
 
         Assert.True(await service.AnalyzeOneAsync(1));
 
@@ -89,7 +89,7 @@ public sealed class ScreenshotAnalysisTests
                 id = $"resp_screenshot_{_index}",
                 status = "completed",
                 model = "gpt-6-luna",
-                output = new[] { new { type = "message", content = new[] { new { type = "output_text", text = result } } } }
+                output = new[] { new { type = "message", role = "assistant", content = new[] { new { type = "output_text", text = result } } } }
             });
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(response, Encoding.UTF8, "application/json") };
         }
