@@ -1,3 +1,5 @@
+using System.Net;
+using System.Text;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Configuration;
@@ -127,6 +129,57 @@ public sealed class SettingsTests
         Assert.Equal("Acme Gateway", fixture.Database.Query("SELECT name FROM briefing_follows WHERE kind='product'").Single()["name"]);
     }
 
+    [Fact]
+    public void Saving_ai_settings_allows_null_stage_overrides_and_persists_trimmed_defaults()
+    {
+        using var fixture = DatabaseFixture.Create();
+        var settings = fixture.CreateSettingsModel();
+        settings.AiModel = "  gpt-6-luna  ";
+        settings.AiEffort = "medium";
+        settings.ResearchModel = null!;
+        settings.ResearchEffort = null!;
+        settings.ArticleModel = null!;
+        settings.ArticleEffort = null!;
+        settings.DetectionModel = null!;
+        settings.DetectionEffort = null!;
+        settings.RepairModel = null!;
+        settings.RepairEffort = null!;
+
+        Assert.IsType<Microsoft.AspNetCore.Mvc.RedirectToPageResult>(settings.OnPostSaveAiSettings());
+
+        var saved = new AiModelSettingsService(fixture.Database, new ConfigurationBuilder().Build()).Read();
+        Assert.Equal("gpt-6-luna", saved.Model);
+        Assert.Equal("medium", saved.Effort);
+        Assert.Equal("", saved.ResearchModel);
+        Assert.Equal("", saved.ResearchEffort);
+        Assert.Equal("", saved.ArticleModel);
+        Assert.Equal("", saved.ArticleEffort);
+        Assert.Equal("", saved.DetectionModel);
+        Assert.Equal("", saved.DetectionEffort);
+        Assert.Equal("", saved.RepairModel);
+        Assert.Equal("", saved.RepairEffort);
+    }
+
+    [Fact]
+    public async Task Refreshing_models_preserves_loaded_settings_and_credential_state()
+    {
+        using var fixture = DatabaseFixture.Create();
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["OpenAI:ApiKey"] = "fixture" })
+            .Build();
+        var modelSettings = new AiModelSettingsService(fixture.Database, configuration);
+        modelSettings.Save(new AiModelSettings("gpt-6-luna", "medium"));
+        using var handler = new FakeModelsHandler("""{"object":"list","data":[{"id":"gpt-6-luna","object":"model","created":0,"owned_by":"openai"}]}""");
+        var settings = new SettingsModel(fixture.Database, modelSettings, AiTestWiring.Registry(handler, configuration), new BriefingService(fixture.Database, new EmptyWriter()));
+
+        Assert.IsType<Microsoft.AspNetCore.Mvc.RazorPages.PageResult>(await settings.OnPostRefreshModelsAsync(CancellationToken.None));
+        Assert.Equal(["gpt-6-luna"], settings.AvailableModels);
+        Assert.True(settings.ApiKeyConfigured);
+        Assert.True(settings.CurrentAiSettings.IsConfigured);
+        Assert.Equal("gpt-6-luna", settings.AiModel);
+        Assert.Equal("medium", settings.AiEffort);
+    }
+
     private sealed class DatabaseFixture : IDisposable
     {
         private readonly string _directory;
@@ -159,5 +212,11 @@ public sealed class SettingsTests
     {
         public Task<BriefingDraft> WriteAsync(string prompt, IReadOnlyList<BriefingArticle> articles, IReadOnlyList<Dictionary<string, string?>> detections, CancellationToken ct)
             => Task.FromResult(new BriefingDraft("", "", "", ""));
+    }
+
+    private sealed class FakeModelsHandler(string body) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") });
     }
 }

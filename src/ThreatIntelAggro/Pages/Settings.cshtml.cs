@@ -87,11 +87,21 @@ public sealed class SettingsModel(AppDatabase database, AiModelSettingsService a
 
     public IActionResult OnPostSaveAiSettings()
     {
+        AiModel = (AiModel ?? "").Trim();
+        AiEffort ??= "";
+        ResearchModel = (ResearchModel ?? "").Trim();
+        ResearchEffort ??= "";
+        ArticleModel = (ArticleModel ?? "").Trim();
+        ArticleEffort ??= "";
+        DetectionModel = (DetectionModel ?? "").Trim();
+        DetectionEffort ??= "";
+        RepairModel = (RepairModel ?? "").Trim();
+        RepairEffort ??= "";
         try
         {
-            CurrentAiSettings = aiModelSettings.Save(new AiModelSettings(AiModel.Trim(), AiEffort,
-                ResearchModel.Trim(), ResearchEffort, ArticleModel.Trim(), ArticleEffort,
-                DetectionModel.Trim(), DetectionEffort, RepairModel.Trim(), RepairEffort));
+            CurrentAiSettings = aiModelSettings.Save(new AiModelSettings(AiModel, AiEffort,
+                ResearchModel, ResearchEffort, ArticleModel, ArticleEffort,
+                DetectionModel, DetectionEffort, RepairModel, RepairEffort));
             Notice = "AI model settings saved. They apply to analyses that start from now on.";
             return RedirectToPage();
         }
@@ -122,14 +132,14 @@ public sealed class SettingsModel(AppDatabase database, AiModelSettingsService a
         catch (Exception ex) when (ex is HttpRequestException or System.Text.Json.JsonException or OperationCanceledException && !cancellationToken.IsCancellationRequested)
         {
             Notice = "Could not load model IDs from OpenAI. Check the credential and network, or enter a model/deployment ID manually.";
-            Load();
         }
+        Load();
         return Page();
     }
 
     public IActionResult OnPostAddIocExclusion()
     {
-        IocExclusion = IocExclusion.Trim();
+        IocExclusion = (IocExclusion ?? "").Trim();
         if (!IocExclusionMatcher.IsValidRule(IocExclusion))
         {
             Notice = "Enter a domain, IP address, or IP range in CIDR notation (for example, example.com or 192.0.2.0/24).";
