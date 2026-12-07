@@ -194,10 +194,10 @@ public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, 
     {
         var client = providers.GetChatClient(request.Provider);
         var cap = request.MaxOutputTokens ?? providers.ConfiguredMaxOutputTokens(request.Provider) ?? DefaultMaxOutputTokens;
-        var (response, _) = await SendAsync(request, token => client.GetResponseAsync(Messages(request), Options(request, cap, background: false), token), ct);
+        var (response, rawBody) = await SendAsync(request, token => client.GetResponseAsync(Messages(request), Options(request, cap, background: false), token), ct);
         var text = response.Text;
         if (string.IsNullOrWhiteSpace(text))
-            throw new InvalidOperationException($"AI provider '{request.Provider}' returned no output for stage '{request.StageKey}'.");
+            throw new AiProviderException($"AI provider '{request.Provider}' returned no output for stage '{request.StageKey}'.", null, string.IsNullOrEmpty(rawBody) ? null : rawBody);
         return new AiStageResult(text, ExtractCitations(response), response.ModelId, response.Usage?.InputTokenCount, response.Usage?.OutputTokenCount);
     }
 

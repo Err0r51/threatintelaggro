@@ -174,6 +174,10 @@ public sealed class AiBriefingWriter(AiStageRunner runner, IConfiguration config
         {
             throw new BriefingGenerationException($"AI provider '{AiProviderIds.OpenAI}' briefing request failed with HTTP {(int)status}.", ex.ResponseBody, ex);
         }
+        catch (AiProviderException ex) when (!string.IsNullOrEmpty(ex.ResponseBody))
+        {
+            throw new BriefingGenerationException($"Briefing response could not be parsed: {ex.Message}", ex.ResponseBody, ex);
+        }
         log.LogInformation("Briefing generated with provider {Provider}, model {Model}; input tokens {InputTokens}, output tokens {OutputTokens}", AiProviderIds.OpenAI, result.ActualModel ?? ai.Model, result.InputTokens, result.OutputTokens);
         try
         {

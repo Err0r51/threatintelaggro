@@ -134,6 +134,23 @@ public sealed class AiStageRunnerTests
     }
 
     [Fact]
+    public async Task An_empty_output_200_briefing_response_reaches_briefing_diagnostics_with_its_raw_body()
+    {
+        using var fixture = Fixture.Create(seedStageArticle: false);
+        var config = Config();
+        var settings = new AiModelSettingsService(fixture.Database, config);
+        settings.Save(new AiModelSettings("fixture-model", "high"));
+        var body = Response("completed");
+        var handler = new CapturingHandler(_ => Json(body));
+
+        var error = await Assert.ThrowsAsync<BriefingGenerationException>(() =>
+            new AiBriefingWriter(AiTestWiring.Runner(handler, fixture.Database, config), config, settings, NullLogger<AiBriefingWriter>.Instance).WriteAsync("prompt", [], [], CancellationToken.None));
+        AnalysisDiagnostics.RecordBriefing(fixture.Database, DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow, error.Message, error.RawOutput);
+
+        Assert.Equal(body, fixture.Database.Query("SELECT raw_output FROM analysis_diagnostics").Single()["raw_output"]);
+    }
+
+    [Fact]
     public async Task A_cancelled_response_keeps_the_existing_error_text()
     {
         using var fixture = Fixture.Create();
