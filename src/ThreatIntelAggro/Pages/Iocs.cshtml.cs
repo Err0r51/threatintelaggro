@@ -80,6 +80,18 @@ public sealed class IocsModel(AppDatabase database) : PageModel
     }
 
     public IActionResult OnPostApprove(long articleId, string iocType, string iocValue) => SaveApproval(articleId, iocType, iocValue);
+    public IActionResult OnPostUnapprove(long articleId, string iocType, string iocValue)
+    {
+        IocIndex.Unapprove(database, articleId, iocType, iocValue);
+        return RedirectToCurrentView();
+    }
+    public IActionResult OnPostExclude(string? rule)
+    {
+        var candidate = NormalizeExclusionRule(rule);
+        if (candidate is null || !IocExclusionMatcher.IsValidRule(candidate)) return BadRequest("Enter a valid domain or IP address to exclude.");
+        database.Execute("INSERT OR IGNORE INTO ioc_exclusions(value,created_utc) VALUES(?,?)", candidate, DateTimeOffset.UtcNow.ToString("O"));
+        return RedirectToCurrentView();
+    }
     public IActionResult OnPostDismiss(long articleId, string iocType, string iocValue) => ChangeArchive(articleId, iocType, iocValue, true);
     public IActionResult OnPostRestore(long articleId, string iocType, string iocValue) => ChangeArchive(articleId, iocType, iocValue, false);
 
@@ -171,6 +183,38 @@ public sealed class IocsModel(AppDatabase database) : PageModel
             database.Execute("DELETE FROM ioc_dismissals WHERE article_id=? AND ioc_type=? AND ioc_value=?", articleId, iocType, iocValue);
         return RedirectToPage(new { days = Days, vendor = Vendor, industry = Industry, type = Type, search = Search, state = State, approval = Approval, classification = Classification, includeUnapproved = IncludeUnapproved });
     }
+
+    public string DefangedValue(IocRecord ioc) => BriefingIndicators.Defang(ioc.Type, ioc.NormalizedValue ?? ioc.Value);
+
+    public string? ExclusionCandidate(IocRecord ioc)
+    {
+        var kind = ioc.Type.Trim().ToLowerInvariant();
+        if (kind is not ("ipv4" or "ipv6" or "ip" or "domain" or "hostname" or "url" or "email")) return null;
+        var raw = IndicatorNormalization.Normalize(ioc.NormalizedValue ?? ioc.Value);
+        if (kind == "email")
+        {
+            var at = raw.LastIndexOf('@');
+            if (at < 0 || at == raw.Length - 1) return null;
+            raw = raw[(at + 1)..];
+        }
+        else if (kind == "url" && Uri.TryCreate(raw, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https")
+        {
+            raw = uri.IdnHost;
+        }
+        var candidate = NormalizeExclusionRule(raw);
+        return candidate is not null && IocExclusionMatcher.IsValidRule(candidate) ? candidate : null;
+    }
+
+    private static string? NormalizeExclusionRule(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        var normalized = IndicatorNormalization.Normalize(value).Trim().Trim('[', ']').TrimEnd('.');
+        if (Uri.TryCreate(normalized, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https")
+            normalized = uri.IdnHost;
+        return normalized.Length > 0 ? normalized : null;
+    }
+
+    private IActionResult RedirectToCurrentView() => RedirectToPage(new { days = Days, vendor = Vendor, industry = Industry, type = Type, search = Search, state = State, approval = Approval, classification = Classification, includeUnapproved = IncludeUnapproved });
 
     public string? VirusTotalUrl(IocRecord ioc)
     {

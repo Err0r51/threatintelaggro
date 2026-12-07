@@ -47,7 +47,12 @@
     <h3><code>@ioc.Value</code>@if (!string.IsNullOrWhiteSpace(ioc.NormalizedValue) && ioc.NormalizedValue != ioc.Value) { <small>Normalized: <code>@ioc.NormalizedValue</code></small> }</h3>
     <p>@ioc.Context</p>
     <div class="ioc-tags">@if (!string.IsNullOrWhiteSpace(ioc.Role)) { <span class="ioc-role @roleClass">@ioc.Role</span> }@if (ioc.OriginalRole is not null) { <span>Original role · @(string.IsNullOrWhiteSpace(ioc.OriginalRole) ? "unlabeled" : ioc.OriginalRole)</span> }@foreach (var vendor in ioc.Vendors) { <span>Vendor · @vendor</span> }@foreach (var industry in ioc.Industries) { <span>Industry · @industry</span> }@foreach (var mitre in ioc.Mitre) { <span>MITRE · @mitre</span> }</div>
-    <div class="ioc-links"><a class="small-action ioc-article-link" href="@ioc.ArticleUrl" target="_blank" rel="noopener noreferrer">@ioc.ArticleTitle ↗</a>@if (Model.VirusTotalUrl(ioc) is string vtUrl) { <a class="small-action" href="@vtUrl" target="_blank" rel="noopener noreferrer">OPEN IN VIRUSTOTAL ↗</a> }</div>
+    @{
+      var rawValue = ioc.NormalizedValue ?? ioc.Value;
+      var defanged = Model.DefangedValue(ioc);
+      var exclusionRule = Model.ExclusionCandidate(ioc);
+    }
+    <div class="ioc-links"><button class="small-action" type="button" data-copy-value="@rawValue">COPY</button>@if (!string.Equals(defanged, rawValue, StringComparison.Ordinal)) { <button class="small-action" type="button" data-copy-value="@defanged">COPY DEFANGED</button> }<a class="small-action ioc-article-link" href="@ioc.ArticleUrl" target="_blank" rel="noopener noreferrer">@ioc.ArticleTitle ↗</a>@if (Model.VirusTotalUrl(ioc) is string vtUrl) { <a class="small-action" href="@vtUrl" target="_blank" rel="noopener noreferrer">OPEN IN VIRUSTOTAL ↗</a> }</div>
    </div>
    <div class="ioc-confidence">
     <div class="ioc-status-line"><span class="ioc-approval @(actionable ? (ioc.Approved ? "approved" : "pending") : "pending")">@(actionable ? (ioc.Approved ? "APPROVED" : "NEEDS APPROVAL") : "CONTEXT ONLY")</span></div>
@@ -60,6 +65,8 @@
       @if (!actionable) { <form method="post" data-review-action asp-page-handler="Classify" class="ioc-classify"><input type="hidden" name="articleId" value="@ioc.ArticleId"/><input type="hidden" name="iocType" value="@ioc.Type"/><input type="hidden" name="iocValue" value="@ioc.Value"/><partial name="_IocFilterFields" model="Model"/><select name="role" aria-label="Classification for @ioc.Value" required><option value="">Classify as…</option><option value="suspicious">Suspicious</option><option value="malicious">Malicious</option></select><button class="small-action approve-ioc" type="submit">CLASSIFY</button></form> }
       @if (ioc.OriginalRole is not null) { <form method="post" data-review-action asp-page-handler="ResetClassification"><input type="hidden" name="articleId" value="@ioc.ArticleId"/><input type="hidden" name="iocType" value="@ioc.Type"/><input type="hidden" name="iocValue" value="@ioc.Value"/><partial name="_IocFilterFields" model="Model"/><button class="small-action" type="submit">RESET CLASSIFICATION</button></form> }
       @if (!ioc.Approved && actionable) { <form method="post" data-review-action asp-page-handler="Approve"><input type="hidden" name="articleId" value="@ioc.ArticleId"/><input type="hidden" name="iocType" value="@ioc.Type"/><input type="hidden" name="iocValue" value="@ioc.Value"/><partial name="_IocFilterFields" model="Model"/><button class="small-action approve-ioc" type="submit">APPROVE</button></form> }
+      else if (ioc.Approved && actionable) { <form method="post" data-review-action asp-page-handler="Unapprove"><input type="hidden" name="articleId" value="@ioc.ArticleId"/><input type="hidden" name="iocType" value="@ioc.Type"/><input type="hidden" name="iocValue" value="@ioc.Value"/><partial name="_IocFilterFields" model="Model"/><button class="small-action" type="submit">UNAPPROVE</button></form> }
+      @if (exclusionRule is not null) { <form method="post" data-review-action asp-page-handler="Exclude"><input type="hidden" name="rule" value="@exclusionRule"/><partial name="_IocFilterFields" model="Model"/><button class="small-action danger-action" type="submit" title="Add @exclusionRule to IOC exclusions">EXCLUDE</button></form> }
       <form method="post" data-review-action asp-page-handler="Dismiss"><input type="hidden" name="articleId" value="@ioc.ArticleId"/><input type="hidden" name="iocType" value="@ioc.Type"/><input type="hidden" name="iocValue" value="@ioc.Value"/><partial name="_IocFilterFields" model="Model"/><button class="small-action" type="submit">DISMISS</button></form>
      }
     </div>
@@ -67,7 +74,7 @@
   </article>
  }
  </div>
- <div class="list-foot">@if (Model.State == "archived") { <span>Archived indicators are excluded from the read-only API.</span> } else { <><span>API: <code>GET @Model.ApiExampleUrl</code></span><span>Only malicious or suspicious indicators are included in API and CSV results. The API returns approved indicators by default; set <code>includeUnapproved=true</code> to include pending ones.</span></> }</div>
+ <div class="list-foot">@if (Model.State == "archived") { <span>Archived indicators are excluded from the read-only API.</span> } else { <text><span>API: <code>GET @Model.ApiExampleUrl</code></span><span>Only malicious or suspicious indicators are included in API and CSV results. The API returns approved indicators by default; set <code>includeUnapproved=true</code> to include pending ones.</span></text> }</div>
 </section>
 @if (Model.State != "archived") { <section class="panel api-panel"><div class="eyebrow">READ ONLY JSON API</div><h2>Matching indicators</h2><p>This request uses the current filters. Context-only indicators are excluded from the API.</p><pre><code>GET @Model.ApiExampleUrl</code></pre></section> }
 </div>

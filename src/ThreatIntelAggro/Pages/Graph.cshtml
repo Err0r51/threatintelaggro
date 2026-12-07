@@ -50,8 +50,8 @@
   else
   {
     <section class="panel graph-results-panel" aria-label="Graph results">
-      <div class="graph-results-head"><div><div class="eyebrow">@(Model.Scope == "search" ? "SEARCH RESULT / 1-HOP NEIGHBORHOOD" : Model.Scope == "all" ? "FULL DATASET / ALL MATCHING EVIDENCE" : "TIME-CRITICAL THREATS / EVIDENCE CLUSTERS")</div><h2>@Model.Graph.ArticleCount ARTICLES <span class="count-chip">@Model.Graph.Nodes.Count NODES · @Model.Graph.Edges.Count LINKS</span></h2></div>
-        <div class="graph-result-actions"><label class="graph-co-mention"><input type="checkbox" name="CoMentionsInput" value="true" checked="@Model.CoMentions" data-auto-submit /> INCLUDE CO-MENTION LINKS</label><button class="button button-secondary graph-export-image" type="button">EXPORT IMAGE</button><button class="button button-secondary" type="submit" asp-page-handler="ExportData">EXPORT DATA</button></div>
+      <div class="graph-results-head"><div><div class="eyebrow">@(Model.Scope == "search" ? "SEARCH RESULT / 1-HOP NEIGHBORHOOD" : Model.Scope == "all" ? "FULL DATASET / ALL MATCHING EVIDENCE" : "TIME-CRITICAL THREATS / EVIDENCE CLUSTERS")</div><h2>@Model.Graph.ArticleCount @(Model.Graph.ArticleCount == 1 ? "ARTICLE" : "ARTICLES") <span class="count-chip">@Model.Graph.Nodes.Count NODES · @Model.Graph.Edges.Count LINKS</span></h2></div>
+        <div class="graph-result-actions"><label class="graph-co-mention"><input type="checkbox" name="CoMentionsInput" value="true" checked="@Model.CoMentions" data-auto-submit /> INCLUDE CO-MENTION LINKS</label><button class="button button-secondary graph-export-image" type="button">EXPORT IMAGE</button><button class="button button-secondary" type="submit" name="handler" value="ExportData">EXPORT DATA</button></div>
       </div>
       <div class="graph-type-filter-row"><span>VISIBLE NODE TYPES</span>@foreach (var type in GraphModel.AvailableTypes.Where(item => Model.SelectedTypes.Contains(item.Key))) { <span class="graph-kind-chip">@type.Label</span> }</div>
       <div class="graph-workspace">
@@ -62,8 +62,28 @@
             <desc>Nodes are grouped by entity type. Drag a node to reposition it, or drag empty canvas space to pan the graph. Solid lines represent direct evidence links; dashed lines represent optional co-mentions in the same article.</desc>
             <defs><pattern id="graph-grid" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r=".7" fill="#35414d" /></pattern></defs>
             <rect data-graph-background x="0" y="0" width="@Model.SvgWidth" height="@Model.SvgHeight" fill="url(#graph-grid)" />
-            <g class="graph-edges">@foreach (var edge in Model.Graph.Edges) { var sourcePos = Model.PositionFor(edge.Source); var targetPos = Model.PositionFor(edge.Target); if (sourcePos is not null && targetPos is not null) { var coMention = edge.Kind == "co-mention"; <g class="graph-edge @(coMention ? "co-mention-edge" : "")" data-edge-from="@edge.Source" data-edge-to="@edge.Target" data-edge-kind="@edge.Kind" aria-label="@($"{sourcePos.ShortLabel} {edge.Label} {targetPos.ShortLabel}; evidence: {edge.EvidenceTitle}")"><title>@edge.Label · evidence: @edge.EvidenceTitle</title><line x1="@(sourcePos.X + 24)" y1="@sourcePos.Y" x2="@(targetPos.X - 24)" y2="@targetPos.Y" /></g> } }</g>
-            <g class="graph-nodes">@foreach (var position in Model.Positions) { var node = position.Node; <g class="graph-node type-@node.Type @(position.Selected ? "selected" : "")" data-graph-node data-node-id="@node.Id" data-node-type-key="@node.Type" data-node-x="@position.X" data-node-y="@position.Y" data-node-label="@node.Label" data-node-type="@node.TypeLabel" data-node-details="@node.Details" data-node-category="@node.Category" data-node-source="@node.Source" data-node-status="@node.IocStatus" role="button" aria-label="@($"{node.TypeLabel}: {node.Label}")" tabindex="0"><title>@node.Label · @node.TypeLabel</title><circle cx="@position.X" cy="@position.Y" r="23" /><text x="@position.X" y="@(position.Y + 39)" class="graph-node-label">@position.ShortLabel</text><text x="@position.X" y="@(position.Y + 52)" class="graph-node-kind">@node.TypeLabel.ToUpperInvariant()</text></g> }</g>
+            <g class="graph-edges">@foreach (var edge in Model.Graph.Edges) { var sourcePos = Model.PositionFor(edge.Source); var targetPos = Model.PositionFor(edge.Target); if (sourcePos is not null && targetPos is not null) { var coMention = edge.Kind == "co-mention"; <g class="graph-edge @(coMention ? "co-mention-edge" : "")" data-edge-from="@edge.Source" data-edge-to="@edge.Target" data-edge-kind="@edge.Kind" data-edge-label="@edge.Label" data-edge-evidence-title="@edge.EvidenceTitle" data-edge-evidence-count="@edge.EvidenceCount" aria-label="@($"{sourcePos.ShortLabel} {edge.Label} {targetPos.ShortLabel}; evidence: {edge.EvidenceTitle}")"><title>@edge.Label · evidence: @edge.EvidenceTitle</title><line x1="@(sourcePos.X + 24)" y1="@sourcePos.Y" x2="@(targetPos.X - 24)" y2="@targetPos.Y" /></g> } }</g>
+            <g class="graph-nodes">@foreach (var position in Model.Positions) { var node = position.Node;
+              var inboxHref = node.Type switch {
+                "vendor" => Url.Page("/Inbox", new { state = "all", vendor = node.Label, groupView = "articles" }),
+                "industry" => Url.Page("/Inbox", new { state = "all", industry = node.Label, groupView = "articles" }),
+                "product" => Url.Page("/Inbox", new { state = "all", product = node.Label, groupView = "articles" }),
+                "actor" => Url.Page("/Inbox", new { state = "all", threatActor = node.Label, groupView = "articles" }),
+                "technique" => Url.Page("/Inbox", new { state = "all", mitre = node.Label, groupView = "articles" }),
+                "article" => Url.Page("/Inbox", new { state = "all", search = node.Label, groupView = "articles" }) + (node.ArticleId is long aid ? $"#article-{aid}" : ""),
+                "detection" or "ioc" => null,
+                _ => Url.Page("/Inbox", new { state = "all", search = node.Label, groupView = "articles" })
+              };
+              var detectionsHref = node.Type is "article" or "detection" && node.ArticleId is long detAid ? Url.Page("/Detections", new { articleId = detAid }) : null;
+              var iocsHref = node.Type switch {
+                "ioc" => Url.Page("/Iocs", new { days = 365, search = node.Label }),
+                "vendor" => Url.Page("/Iocs", new { days = 365, vendor = node.Label }),
+                "industry" => Url.Page("/Iocs", new { days = 365, industry = node.Label }),
+                _ => null
+              };
+              var focusHref = Url.Page("/Graph", new { ScopeOverride = "search", SearchInput = node.Label, DaysInput = Model.Days, CoMentionsInput = Model.CoMentions });
+              var externalHref = node.Type == "article" && Uri.TryCreate(node.Url, UriKind.Absolute, out var extUri) && extUri.Scheme is "http" or "https" ? extUri.AbsoluteUri : null;
+              <g class="graph-node type-@node.Type @(position.Selected ? "selected" : "")" data-graph-node data-node-id="@node.Id" data-node-type-key="@node.Type" data-node-x="@position.X" data-node-y="@position.Y" data-node-label="@node.Label" data-node-type="@node.TypeLabel" data-node-details="@node.Details" data-node-category="@node.Category" data-node-source="@node.Source" data-node-status="@node.IocStatus" data-node-inbox-href="@inboxHref" data-node-detections-href="@detectionsHref" data-node-iocs-href="@iocsHref" data-node-focus-href="@focusHref" data-node-external-href="@externalHref" role="button" aria-label="@($"{node.TypeLabel}: {node.Label}")" tabindex="0"><title>@node.Label · @node.TypeLabel</title><circle cx="@position.X" cy="@position.Y" r="23" /><text x="@position.X" y="@(position.Y + 39)" class="graph-node-label">@position.ShortLabel</text><text x="@position.X" y="@(position.Y + 52)" class="graph-node-kind">@node.TypeLabel.ToUpperInvariant()</text></g> }</g>
           </svg>
           </div>
           <div class="graph-canvas-tools"><button type="button" aria-label="Zoom in" data-graph-zoom="in">+</button><button type="button" aria-label="Zoom out" data-graph-zoom="out">−</button><button type="button" aria-label="Fit graph" data-graph-fit>FIT</button></div>
@@ -73,8 +93,36 @@
           <h3 data-inspector-label>@(first?.Label ?? "Select a node")</h3><div class="graph-inspector-kind" data-inspector-type>@(first?.TypeLabel.ToUpperInvariant() ?? "")</div>
           <div class="graph-inspector-meta"><span data-inspector-category>@first?.Category</span><span data-inspector-source>@first?.Source</span><span data-inspector-status>@(first?.IocStatus is null ? "" : $"IOC · {first.IocStatus}")</span></div>
           <p class="graph-inspector-details" data-inspector-details>@(first?.Details ?? "Choose a graph node to see its details and supporting evidence.")</p>
+          <div class="graph-inspector-actions" data-inspector-actions>
+            @if (first is not null) {
+              var firstInbox = first.Type switch {
+                "vendor" => Url.Page("/Inbox", new { state = "all", vendor = first.Label, groupView = "articles" }),
+                "industry" => Url.Page("/Inbox", new { state = "all", industry = first.Label, groupView = "articles" }),
+                "product" => Url.Page("/Inbox", new { state = "all", product = first.Label, groupView = "articles" }),
+                "actor" => Url.Page("/Inbox", new { state = "all", threatActor = first.Label, groupView = "articles" }),
+                "technique" => Url.Page("/Inbox", new { state = "all", mitre = first.Label, groupView = "articles" }),
+                "article" => Url.Page("/Inbox", new { state = "all", search = first.Label, groupView = "articles" }) + (first.ArticleId is long firstAid ? $"#article-{firstAid}" : ""),
+                "detection" or "ioc" => null,
+                _ => Url.Page("/Inbox", new { state = "all", search = first.Label, groupView = "articles" })
+              };
+              var firstDetections = first.Type is "article" or "detection" && first.ArticleId is long firstDetAid ? Url.Page("/Detections", new { articleId = firstDetAid }) : null;
+              var firstIocs = first.Type switch {
+                "ioc" => Url.Page("/Iocs", new { days = 365, search = first.Label }),
+                "vendor" => Url.Page("/Iocs", new { days = 365, vendor = first.Label }),
+                "industry" => Url.Page("/Iocs", new { days = 365, industry = first.Label }),
+                _ => null
+              };
+              var firstFocus = Url.Page("/Graph", new { ScopeOverride = "search", SearchInput = first.Label, DaysInput = Model.Days, CoMentionsInput = Model.CoMentions });
+              var firstExternal = first.Type == "article" && Uri.TryCreate(first.Url, UriKind.Absolute, out var firstExt) && firstExt.Scheme is "http" or "https" ? firstExt.AbsoluteUri : null;
+              @if (firstInbox is not null) { <a class="small-action" href="@firstInbox">INBOX ↗</a> }
+              @if (firstDetections is not null) { <a class="small-action" href="@firstDetections">DETECTIONS ↗</a> }
+              @if (firstIocs is not null) { <a class="small-action" href="@firstIocs">IOCS ↗</a> }
+              @if (firstExternal is not null) { <a class="small-action" href="@firstExternal" target="_blank" rel="noopener noreferrer">SOURCE ↗</a> }
+              <a class="small-action" href="@firstFocus">FOCUS 1-HOP</a>
+            }
+          </div>
           <div class="graph-inspector-section"><div class="eyebrow">SUPPORTING LINKS</div><div class="graph-evidence-list" data-inspector-evidence>
-            @if (first is not null) { foreach (var edge in Model.Graph.Edges.Where(edge => edge.Source == first.Id || edge.Target == first.Id).Take(12)) { <div class="graph-evidence-item"><span class="graph-evidence-mark"></span><div><strong>@edge.Label</strong><small>@edge.EvidenceTitle · @edge.EvidenceCount evidence record@(edge.EvidenceCount == 1 ? "" : "s")</small></div></div> } }
+            @if (first is not null) { foreach (var edge in Model.Graph.Edges.Where(edge => edge.Source == first.Id || edge.Target == first.Id).Take(12)) { var peerId = edge.Source == first.Id ? edge.Target : edge.Source; var peerLabel = Model.PositionFor(peerId)?.Node.Label ?? peerId; <div class="graph-evidence-item"><span class="graph-evidence-mark"></span><div><button type="button" class="graph-evidence-link" data-jump-node="@peerId"><strong>@edge.Label → @peerLabel</strong></button><small>@edge.EvidenceTitle · @edge.EvidenceCount evidence record@(edge.EvidenceCount == 1 ? "" : "s")</small></div></div> } }
           </div></div>
           <div class="graph-provenance-note">DIRECT LINKS SHOW SOURCE ARTICLE EVIDENCE. DASHED LINKS ARE CO-MENTIONS ONLY; THEY DO NOT ASSERT CAUSATION OR ATTRIBUTION.</div>
         </aside>

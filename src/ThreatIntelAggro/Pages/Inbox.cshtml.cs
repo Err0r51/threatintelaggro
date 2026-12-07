@@ -9,7 +9,7 @@ public sealed record InboxArticleGroup(ArticleGroup Group, IReadOnlyList<Diction
 
 [RequestSizeLimit(12_000_000)]
 [RequestFormLimits(MultipartBodyLengthLimit = 12_000_000)]
-public class InboxModel(AppDatabase database, AnalysisService analyzer, ArticleGroupingService? grouping = null) : PageModel
+public class InboxModel(AppDatabase database, AnalysisService analyzer, ArticleGroupingService? grouping = null, ArticleFacetCache? facetCache = null) : PageModel
 {
     public IReadOnlyList<Dictionary<string, string?>> Articles { get; private set; } = [];
     public IReadOnlyList<InboxArticleGroup> ArticleGroups { get; private set; } = [];
@@ -26,8 +26,14 @@ public class InboxModel(AppDatabase database, AnalysisService analyzer, ArticleG
     public string[] ThreatActors { get; private set; } = [];
     public string[] CategoryOptions => ArticleCategories.PriorityOrder;
     public int ActiveFilterCount => new[] { Industry, Vendor, Product, Mitre, ThreatActor, Category }.Count(x => !string.IsNullOrWhiteSpace(x)) + (FollowedOnly ? 1 : 0);
+    public bool HasActiveFilters => ActiveFilterCount > 0 || !string.IsNullOrWhiteSpace(Search) || State != "unread";
+    public bool DiagnosticsVisible { get; private set; }
+    public bool IsTruncated => ResultCount >= 100;
+    private IReadOnlyDictionary<long, int>? _detectionCounts;
     public string[] VisibleIocs(System.Text.Json.JsonElement root, string? articleId) => IocIndex.IocValues(database, root, articleId);
-    public int DetectionCount(string? articleId) => long.TryParse(articleId, out var id) ? database.ScalarInt("SELECT COUNT(*) FROM detections WHERE article_id=?", id) : 0;
+    public int DetectionCount(string? articleId) => long.TryParse(articleId, out var id)
+        ? (_detectionCounts is not null ? _detectionCounts.GetValueOrDefault(id) : database.ScalarInt("SELECT COUNT(*) FROM detections WHERE article_id=?", id))
+        : 0;
     [TempData] public string? Notice { get; set; }
     [BindProperty(SupportsGet = true)] public string? Search { get; set; }
     [BindProperty(SupportsGet = true)] public string State { get; set; } = "unread";
@@ -61,7 +67,11 @@ public class InboxModel(AppDatabase database, AnalysisService analyzer, ArticleG
         FeedCount = database.ScalarInt("SELECT COUNT(*) FROM feeds WHERE enabled=1");
         TodayCount = database.ScalarInt("SELECT COUNT(*) FROM articles WHERE first_seen_utc >= ?", DateTimeOffset.UtcNow.Date.ToString("O"));
         TotalCount = database.ScalarInt("SELECT COUNT(*) FROM articles");
-        var facets = IocIndex.OptionsByField(database, "industries", "vendors", "products", "mitre_mappings", "threat_actors");
+        _detectionCounts = database.Query("SELECT article_id, COUNT(*) AS count FROM detections GROUP BY article_id")
+            .Where(row => long.TryParse(row.GetValueOrDefault("article_id"), out _))
+            .ToDictionary(row => long.Parse(row["article_id"]!), row => int.TryParse(row.GetValueOrDefault("count"), out var count) ? count : 0);
+        DiagnosticsVisible = IocExclusionSettings.Get(database, "diagnostics_visible") == "true";
+        var facets = facetCache?.GetFacets() ?? IocIndex.OptionsByField(database, "industries", "vendors", "products", "mitre_mappings", "threat_actors");
         Industries = facets["industries"];
         Vendors = facets["vendors"];
         Products = facets["products"];
@@ -77,8 +87,8 @@ public class InboxModel(AppDatabase database, AnalysisService analyzer, ArticleG
         if (!string.IsNullOrWhiteSpace(Category)) { conditions.Add("category=?"); args.Add(Category); }
         if (!string.IsNullOrWhiteSpace(Search))
         {
-            conditions.Add("(title LIKE ? OR summary LIKE ? OR feed_title LIKE ?)");
-            var term = $"%{Search.Trim()}%";
+            conditions.Add("(title LIKE ? ESCAPE '\\' OR summary LIKE ? ESCAPE '\\' OR feed_title LIKE ? ESCAPE '\\')");
+            var term = $"%{EscapeLike(Search.Trim())}%";
             args.Add(term); args.Add(term); args.Add(term);
         }
         var where = conditions.Count == 0 ? "" : "WHERE " + string.Join(" AND ", conditions);
@@ -123,6 +133,8 @@ public class InboxModel(AppDatabase database, AnalysisService analyzer, ArticleG
         text = System.Text.RegularExpressions.Regex.Replace(text, "\\s+", " ").Trim();
         return text.Length > DisplaySummaryLimit ? text[..DisplaySummaryLimit].TrimEnd() + " […]" : text;
     }
+
+    private static string EscapeLike(string value) => value.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("%", "\\%", StringComparison.Ordinal).Replace("_", "\\_", StringComparison.Ordinal);
 
     private static bool MatchesFollowed(Dictionary<string, string?> article, (string Kind, string Name)[] follows)
     {

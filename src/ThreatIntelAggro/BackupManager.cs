@@ -5,6 +5,7 @@ namespace ThreatIntelAggro;
 
 public sealed record BackupFile(string Path, string Sha256);
 public sealed record BackupManifest(string Generator, int Version, DateTimeOffset CreatedUtc, BackupFile[] Files);
+public sealed record BackupSummary(int Count, DateTimeOffset? LatestUtc, string Directory);
 
 public sealed class BackupManager(AppDatabase database, IWebHostEnvironment environment)
 {
@@ -13,6 +14,30 @@ public sealed class BackupManager(AppDatabase database, IWebHostEnvironment envi
     private readonly object _gate = new();
     private readonly string _dataDirectory = Environment.GetEnvironmentVariable("AGGRO_DATA_DIR") ?? Path.Combine(environment.ContentRootPath, "App_Data");
     public string BackupDirectory => Path.Combine(_dataDirectory, "backups");
+
+    public BackupSummary GetSummary()
+    {
+        lock (_gate)
+        {
+            if (!Directory.Exists(BackupDirectory)) return new BackupSummary(0, null, BackupDirectory);
+            var count = 0;
+            DateTimeOffset? latest = null;
+            foreach (var dir in Directory.EnumerateDirectories(BackupDirectory, "aggro-*"))
+            {
+                try
+                {
+                    if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0 ||
+                        !System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileName(dir), "^aggro-[0-9]{8}T[0-9]{9}Z-[0-9a-f]{32}$")) continue;
+                    var manifest = JsonSerializer.Deserialize<BackupManifest>(File.ReadAllText(Path.Combine(dir, "manifest.json")));
+                    if (manifest is not { Generator: Generator, Version: 1 }) continue;
+                    count++;
+                    if (latest is null || manifest.CreatedUtc > latest) latest = manifest.CreatedUtc;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { }
+            }
+            return new BackupSummary(count, latest, BackupDirectory);
+        }
+    }
 
     public string CreateBackup()
     {

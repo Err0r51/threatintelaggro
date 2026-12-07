@@ -101,6 +101,9 @@ public static class IocIndex
     public static void Approve(AppDatabase database, long articleId, string type, string value) =>
         database.Execute("INSERT OR IGNORE INTO ioc_approvals(article_id,ioc_type,ioc_value,approved_utc) VALUES(?,?,?,?)", articleId, type, value, DateTimeOffset.UtcNow.ToString("O"));
 
+    public static void Unapprove(AppDatabase database, long articleId, string type, string value) =>
+        database.Execute("DELETE FROM ioc_approvals WHERE article_id=? AND ioc_type=? AND ioc_value=?", articleId, type, value);
+
     public static bool SetReviewedRole(AppDatabase database, long articleId, string? type, string? value, string? role)
     {
         if (role is not ("malicious" or "suspicious") || string.IsNullOrWhiteSpace(type) || string.IsNullOrWhiteSpace(value)) return false;

@@ -7,11 +7,13 @@ function initialize() {
   const inspectorLabel = document.querySelector('[data-inspector-label]');
   const inspectorType = document.querySelector('[data-inspector-type]');
   const inspectorDetails = document.querySelector('[data-inspector-details]');
+  const inspectorActions = document.querySelector('[data-inspector-actions]');
   const evidenceList = document.querySelector('[data-inspector-evidence]');
   const nodes = [...svg.querySelectorAll('[data-graph-node]')];
   const edges = [...svg.querySelectorAll('[data-edge-from]')];
   const canvasViewport = document.querySelector('.graph-canvas-viewport');
   const graphBackground = svg.querySelector('[data-graph-background]');
+  const nodeById = new Map(nodes.map(node => [node.dataset.nodeId, node]));
   function selectNode(node) {
     nodes.forEach(item => item.classList.toggle('selected', item === node));
     inspectorLabel.textContent = node.dataset.nodeLabel || '';
@@ -21,21 +23,52 @@ function initialize() {
     document.querySelector('[data-inspector-category]').textContent = meta[0] || '';
     document.querySelector('[data-inspector-source]').textContent = meta[1] || '';
     document.querySelector('[data-inspector-status]').textContent = meta[2] || '';
+    if (inspectorActions) {
+      inspectorActions.replaceChildren();
+      const actionSpecs = [
+        ['INBOX ↗', node.dataset.nodeInboxHref, false],
+        ['DETECTIONS ↗', node.dataset.nodeDetectionsHref, false],
+        ['IOCS ↗', node.dataset.nodeIocsHref, false],
+        ['SOURCE ↗', node.dataset.nodeExternalHref, true],
+        ['FOCUS 1-HOP', node.dataset.nodeFocusHref, false]
+      ];
+      actionSpecs.forEach(([label, href, external]) => {
+        if (!href) return;
+        const link = document.createElement('a');
+        link.className = 'small-action';
+        link.href = href;
+        link.textContent = label;
+        if (external) { link.target = '_blank'; link.rel = 'noopener noreferrer'; }
+        inspectorActions.append(link);
+      });
+    }
     evidenceList.replaceChildren();
     edges.filter(edge => edge.dataset.edgeFrom === node.dataset.nodeId || edge.dataset.edgeTo === node.dataset.nodeId).slice(0, 12).forEach(edge => {
-      const title = edge.querySelector('title')?.textContent || '';
+      const peerId = edge.dataset.edgeFrom === node.dataset.nodeId ? edge.dataset.edgeTo : edge.dataset.edgeFrom;
+      const peerLabel = nodeById.get(peerId)?.dataset.nodeLabel || peerId;
+      const edgeLabel = edge.dataset.edgeLabel || (edge.querySelector('title')?.textContent || '').split(' · evidence:')[0];
+      const evidenceTitle = edge.dataset.edgeEvidenceTitle || '';
+      const evidenceCount = Number(edge.dataset.edgeEvidenceCount || '1');
       const row = document.createElement('div'); row.className = 'graph-evidence-item';
       const mark = document.createElement('span'); mark.className = 'graph-evidence-mark';
-      const content = document.createElement('div'); const strong = document.createElement('strong'); strong.textContent = title.split(' · evidence:')[0];
-      const small = document.createElement('small'); small.textContent = title.includes(' · evidence:') ? 'Evidence: ' + title.split(' · evidence:')[1] : title;
-      content.append(strong, small); row.append(mark, content); evidenceList.append(row);
+      const content = document.createElement('div');
+      const jump = document.createElement('button'); jump.type = 'button'; jump.className = 'graph-evidence-link'; jump.dataset.jumpNode = peerId;
+      const strong = document.createElement('strong'); strong.textContent = `${edgeLabel} → ${peerLabel}`;
+      jump.append(strong);
+      const small = document.createElement('small'); small.textContent = `${evidenceTitle} · ${evidenceCount} evidence record${evidenceCount === 1 ? '' : 's'}`;
+      content.append(jump, small); row.append(mark, content); evidenceList.append(row);
     });
   }
+  evidenceList?.addEventListener('click', event => {
+    const button = event.target.closest('[data-jump-node]');
+    if (!button) return;
+    const target = nodeById.get(button.dataset.jumpNode);
+    if (target) selectNode(target);
+  });
   nodes.forEach(node => {
     node.addEventListener('click', () => selectNode(node));
     node.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); selectNode(node); } });
   });
-  const nodeById = new Map(nodes.map(node => [node.dataset.nodeId, node]));
   const readViewBox = () => {
     const values = (svg.getAttribute('viewBox') || `0 0 ${svg.getAttribute('width')} ${svg.getAttribute('height')}`).trim().split(/[\s,]+/).map(Number);
     return { x: values[0] || 0, y: values[1] || 0, width: values[2] || Number(svg.getAttribute('width')), height: values[3] || Number(svg.getAttribute('height')) };
@@ -122,8 +155,8 @@ function initialize() {
   }
   form.querySelector('[data-graph-zoom="in"]')?.addEventListener('click', () => { zoomLevel = Math.min(5, zoomLevel * 1.25); applyCanvasZoom(); });
   form.querySelector('[data-graph-zoom="out"]')?.addEventListener('click', () => { zoomLevel = Math.max(.2, zoomLevel / 1.25); applyCanvasZoom(); });
-  form.querySelector('[data-graph-fit]')?.addEventListener('click', () => {
-    if (!canvasViewport || nodes.length === 0) return;
+  function fitGraph() {
+    if (!canvasViewport || nodes.length === 0 || canvasViewport.clientWidth === 0 || canvasViewport.clientHeight === 0) return;
     const padding = 42;
     const bounds = nodes.map(node => {
       const x = Number(node.dataset.nodeX); const y = Number(node.dataset.nodeY);
@@ -140,7 +173,9 @@ function initialize() {
     baseCanvasHeight = Math.max(1, canvasViewport.clientHeight);
     zoomLevel = 1; applyCanvasZoom();
     canvasViewport.scrollLeft = 0; canvasViewport.scrollTop = 0;
-  });
+  }
+  form.querySelector('[data-graph-fit]')?.addEventListener('click', fitGraph);
+  requestAnimationFrame(fitGraph);
   const resize = new AbortController();
   document.addEventListener('review-filter-updated', () => resize.abort(), { once: true });
   window.addEventListener('resize', () => {

@@ -226,7 +226,7 @@ public static class ThreatGraphBuilder
         var articleRows = articleIdByNode.Where(pair => pair.Value > 0).ToDictionary(pair => pair.Value, pair => pair.Key);
         if (articleRows.Count == 0) return;
 
-        var detections = database.Query("SELECT d.id,d.article_id,d.alert_title,d.description,d.mitre_json,d.playbook_json,a.title AS article_title,a.url AS article_url FROM detections d JOIN articles a ON a.id=d.article_id");
+        var detections = database.Query("SELECT d.id,d.article_id,d.alert_title,d.description,d.mitre_json,d.playbook_json,a.title AS article_title,a.url AS article_url FROM detections d JOIN articles a ON a.id=d.article_id WHERE d.archived=0");
         foreach (var detection in detections)
         {
             if (!long.TryParse(detection.GetValueOrDefault("id"), out var detectionId) || !long.TryParse(detection.GetValueOrDefault("article_id"), out var articleId) || !articleRows.TryGetValue(articleId, out var articleNodeId)) continue;

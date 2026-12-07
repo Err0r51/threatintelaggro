@@ -79,14 +79,14 @@
 <form method="post" asp-page-handler="SaveAiSettings" class="ai-settings-form">
 <div asp-validation-summary="ModelOnly" class="validation"></div>
 <label>Default model or deployment ID<input asp-for="AiModel" list="ai-model-options" required maxlength="200" placeholder="provider model or Azure deployment"/><small>Refresh the OpenAI list or enter a deployment ID.</small></label>
-<label>Default reasoning effort<select asp-for="AiEffort"><option value="">Provider default</option><option value="none">None</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></label>
+<label>Default reasoning effort<select asp-for="AiEffort"><option value="">Provider default</option><option value="none">None</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="xhigh">Extra high</option><option value="max">Max</option></select></label>
 <details class="ai-stage-overrides"><summary>ADVANCED · PER-STAGE OVERRIDES</summary><div class="ai-stage-grid">
-<label>Research model<input asp-for="ResearchModel" list="ai-model-options" maxlength="200" placeholder="Inherit default model"/></label><label>Research effort<select asp-for="ResearchEffort"><option value="">Inherit default effort</option><option value="none">None</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></label>
-<label>Article analysis model<input asp-for="ArticleModel" list="ai-model-options" maxlength="200" placeholder="Inherit default model"/></label><label>Article analysis effort<select asp-for="ArticleEffort"><option value="">Inherit default effort</option><option value="none">None</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></label>
-<label>Detection model<input asp-for="DetectionModel" list="ai-model-options" maxlength="200" placeholder="Inherit default model"/></label><label>Detection effort<select asp-for="DetectionEffort"><option value="">Inherit default effort</option><option value="none">None</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></label>
-<label>KQL repair model<input asp-for="RepairModel" list="ai-model-options" maxlength="200" placeholder="Inherit default model"/></label><label>KQL repair effort<select asp-for="RepairEffort"><option value="">Inherit default effort</option><option value="none">None</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></label>
+<label>Research model<input asp-for="ResearchModel" list="ai-model-options" maxlength="200" placeholder="Inherit default model"/></label><label>Research effort<select asp-for="ResearchEffort"><option value="">Inherit default effort</option><option value="none">None</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="xhigh">Extra high</option><option value="max">Max</option></select></label>
+<label>Article analysis model<input asp-for="ArticleModel" list="ai-model-options" maxlength="200" placeholder="Inherit default model"/></label><label>Article analysis effort<select asp-for="ArticleEffort"><option value="">Inherit default effort</option><option value="none">None</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="xhigh">Extra high</option><option value="max">Max</option></select></label>
+<label>Detection model<input asp-for="DetectionModel" list="ai-model-options" maxlength="200" placeholder="Inherit default model"/></label><label>Detection effort<select asp-for="DetectionEffort"><option value="">Inherit default effort</option><option value="none">None</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="xhigh">Extra high</option><option value="max">Max</option></select></label>
+<label>KQL repair model<input asp-for="RepairModel" list="ai-model-options" maxlength="200" placeholder="Inherit default model"/></label><label>KQL repair effort<select asp-for="RepairEffort"><option value="">Inherit default effort</option><option value="none">None</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="xhigh">Extra high</option><option value="max">Max</option></select></label>
 </div></details><button class="button button-primary" type="submit">SAVE AI SETTINGS</button></form>
-<form method="post" asp-page-handler="RefreshModels" class="ai-model-refresh"><button class="small-action" type="submit">LOAD OPENAI MODEL IDS</button><span>Uses the configured credential to list available IDs; it does not generate a response.</span></form>
+<div class="ai-model-refresh"><form method="post" asp-page-handler="RefreshModels"><button class="small-action" type="submit">LOAD OPENAI MODEL IDS</button></form><form method="post" asp-page-handler="TestKqlValidator"><button class="small-action" type="submit">TEST KQL VALIDATOR</button></form><span>Model list and KQL probe use configured endpoints without generating AI completions.</span></div>
 <p class="form-footnote">Settings are saved in the local database. Blank stage overrides inherit the defaults. An analysis keeps the model and effort it started with across retries.</p></section>
 <section class="panel api-access-panel">
   <div class="panel-head">
@@ -128,6 +128,10 @@
 <label>Certificate thumbprints<input asp-for="CertificateExpiryDays" type="number" min="0" max="3650" required/></label>
 <label>Other / generic indicators<input asp-for="OtherExpiryDays" type="number" min="0" max="3650" required/></label>
 <button class="button button-primary" type="submit">SAVE LIFETIMES</button></form><p class="form-footnote">Defaults: IPs and URLs 90 days; domains, hashes, emails, software IDs, file and host artifacts 365 days; certificate thumbprints 730 days. Other types use 365 days. Set any value to 0 to disable expiry for that type. Changes affect current results and API responses immediately.</p></section>
+@if (Model.BackupInfo is { } backup) {
+<section class="panel backup-settings-panel"><div class="panel-head"><div><div class="eyebrow">DATA PROTECTION / SQLITE SNAPSHOTS</div><h2>Local backups</h2></div><span class="api-key-status @(backup.Count > 0 ? "is-active" : "is-missing")">@backup.Count SNAPSHOT@(backup.Count == 1 ? "" : "S")</span></div>
+<div class="backup-settings-content"><div><p class="form-footnote">Latest backup: <strong>@(backup.LatestUtc is { } ts ? ts.ToLocalTime().ToString("dd MMM yyyy · HH:mm") : "None recorded yet")</strong> · Folder: <code>@backup.Directory</code></p><p class="form-footnote">Automatic backups run daily and retain 7 daily + 4 weekly snapshots verified with SQLite quick_check and SHA-256 manifests.</p></div><form method="post" asp-page-handler="CreateBackup"><button class="button button-secondary" type="submit">BACKUP NOW</button></form></div></section>
+}
 
 @section Scripts {
 <script nonce="@ViewContext.HttpContext.Items["CspNonce"]">
@@ -228,8 +232,26 @@
     const button = event.currentTarget;
     const target = document.getElementById(button.dataset.copyTarget);
     if (!target) return;
-    await navigator.clipboard.writeText(target.textContent.trim());
-    button.textContent = 'COPIED';
+    const text = target.textContent.trim();
+    let copied = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      }
+    } catch { }
+    if (!copied) {
+      const area = document.createElement('textarea');
+      area.value = text;
+      area.setAttribute('readonly', '');
+      area.style.position = 'fixed';
+      area.style.opacity = '0';
+      document.body.appendChild(area);
+      area.select();
+      try { copied = document.execCommand('copy'); } catch { copied = false; }
+      area.remove();
+    }
+    button.textContent = copied ? 'COPIED' : 'COPY FAILED';
     setTimeout(() => button.textContent = 'COPY', 1800);
   });
 </script>

@@ -3,7 +3,7 @@ using Microsoft.AspNetCore.Mvc.RazorPages;
 
 namespace ThreatIntelAggro.Pages;
 
-public sealed class SettingsModel(AppDatabase database, AiModelSettingsService aiModelSettings, AiProviderRegistry aiProviders, BriefingService briefings, HomeFeedRoute? homeRoute = null) : PageModel
+public sealed class SettingsModel(AppDatabase database, AiModelSettingsService aiModelSettings, AiProviderRegistry aiProviders, BriefingService briefings, HomeFeedRoute? homeRoute = null, BackupManager? backups = null, IHttpClientFactory? httpClients = null, IConfiguration? configuration = null) : PageModel
 {
     public IReadOnlyList<Dictionary<string, string?>> BriefingFollows { get; private set; } = [];
     public IReadOnlyList<string> AvailableBriefingVendors { get; private set; } = [];
@@ -15,6 +15,7 @@ public sealed class SettingsModel(AppDatabase database, AiModelSettingsService a
     public bool BriefingFeedActive { get; private set; }
     public bool DiagnosticsVisible { get; private set; }
     public string DefaultCoverageView { get; private set; } = InboxCoverageSettings.DefaultView;
+    public BackupSummary? BackupInfo { get; private set; }
     [TempData] public string? GeneratedBriefingFeedUrl { get; set; }
     [BindProperty] public string FollowKind { get; set; } = "vendor";
     [BindProperty] public string FollowName { get; set; } = "";
@@ -112,6 +113,76 @@ public sealed class SettingsModel(AppDatabase database, AiModelSettingsService a
             Load(preserveAiInput: true);
             return Page();
         }
+    }
+
+    public IActionResult OnPostCreateBackup()
+    {
+        if (backups is null)
+        {
+            Notice = "Backup service is unavailable.";
+            return RedirectToPage();
+        }
+        try
+        {
+            var path = backups.CreateBackup();
+            backups.Prune(DateTimeOffset.UtcNow);
+            Notice = $"Database backup created: {Path.GetFileName(path)}";
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)
+        {
+            Notice = $"Database backup failed: {ex.Message}";
+        }
+        return RedirectToPage();
+    }
+
+    public async Task<IActionResult> OnPostTestKqlValidatorAsync(CancellationToken cancellationToken)
+    {
+        var endpoint = configuration?["KqlValidator:Endpoint"] ?? "https://mcp.xdrinternals.com/mcp";
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(8));
+        try
+        {
+            using var fallbackClient = httpClients is null ? new HttpClient() : null;
+            var client = httpClients?.CreateClient() ?? fallbackClient!;
+            var payload = new System.Text.Json.Nodes.JsonObject
+            {
+                ["jsonrpc"] = "2.0",
+                ["id"] = 1,
+                ["method"] = "tools/call",
+                ["params"] = new System.Text.Json.Nodes.JsonObject
+                {
+                    ["name"] = "validate_kql",
+                    ["arguments"] = new System.Text.Json.Nodes.JsonObject
+                    {
+                        ["environment"] = "Unified",
+                        ["profile"] = "Detection",
+                        ["query"] = "DeviceEvents | take 1"
+                    }
+                }
+            };
+            using var request = new HttpRequestMessage(HttpMethod.Post, endpoint)
+            {
+                Content = new StringContent(payload.ToJsonString(), System.Text.Encoding.UTF8, "application/json")
+            };
+            request.Headers.Accept.ParseAdd("application/json");
+            request.Headers.Accept.ParseAdd("text/event-stream");
+            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseContentRead, timeout.Token);
+            if (!response.IsSuccessStatusCode)
+            {
+                Notice = $"KQL validator returned HTTP {(int)response.StatusCode} {response.ReasonPhrase}.";
+                return RedirectToPage();
+            }
+            var body = await response.Content.ReadAsStringAsync(timeout.Token);
+            var parsed = KqlResponseParser.Parse(body, response.Content.Headers.ContentType?.MediaType);
+            var valid = parsed.TryGetProperty("valid", out var v) ? v.GetBoolean().ToString() : "unknown";
+            var state = parsed.TryGetProperty("state", out var s) ? s.GetString() : "ok";
+            Notice = $"KQL validator reachable (state: {state}, probe valid: {valid}).";
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            Notice = $"KQL validator unreachable: {ex.Message}";
+        }
+        return RedirectToPage();
     }
 
     public async Task<IActionResult> OnPostRefreshModelsAsync(CancellationToken cancellationToken)
@@ -297,6 +368,7 @@ public sealed class SettingsModel(AppDatabase database, AiModelSettingsService a
         DiagnosticsVisibleInput = DiagnosticsVisible;
         DefaultCoverageView = InboxCoverageSettings.ReadDefaultView(database);
         DefaultCoverageViewInput = DefaultCoverageView;
+        BackupInfo = backups?.GetSummary();
         ApiKeyConfigured = aiProviders.IsConfigured(AiProviderIds.OpenAI);
         CurrentAiSettings = aiModelSettings.Read();
         if (!preserveAiInput)

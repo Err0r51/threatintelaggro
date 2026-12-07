@@ -143,7 +143,11 @@ document.addEventListener('submit', async event => {
     if (!response.ok) throw new Error('Action failed');
     if (form.matches('[data-inline-status]')) {
       const result = await response.json();
-      form.closest('.detection-card').querySelector('[data-detection-status]').textContent = result.status;
+      const statusBadge = form.closest('.detection-card').querySelector('[data-detection-status]');
+      if (statusBadge) {
+        statusBadge.textContent = result.status;
+        statusBadge.className = `status-pill review-status-${String(result.status || 'new').toLowerCase()}`;
+      }
       return;
     }
     const copy = new DOMParser().parseFromString(await response.text(), 'text/html');
@@ -223,7 +227,7 @@ document.addEventListener('submit', async event => {
     }
   };
   document.addEventListener('submit', event => {
-    if (!event.target.matches(filter) || event.submitter?.hasAttribute('formaction')) return;
+    if (!event.target.matches(filter) || event.submitter?.hasAttribute('formaction') || event.submitter?.name === 'handler') return;
     event.preventDefault();
     update(event.target, event.submitter);
   });
@@ -286,3 +290,45 @@ function pollPanelJobs(panel) {
 }
 
 document.addEventListener('DOMContentLoaded', () => document.querySelectorAll('[data-review-panel]').forEach(pollPanelJobs));
+
+async function copyTextWithFallback(text) {
+  let copied = false;
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    }
+  } catch { }
+  if (!copied) {
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    try { copied = document.execCommand('copy'); } catch { copied = false; }
+    area.remove();
+  }
+  return copied;
+}
+
+document.addEventListener('click', async event => {
+  const kqlBtn = event.target.closest('[data-copy-kql]');
+  if (kqlBtn) {
+    const target = document.getElementById(kqlBtn.dataset.copyKql);
+    if (!target) return;
+    const prev = kqlBtn.textContent;
+    const ok = await copyTextWithFallback(target.textContent);
+    kqlBtn.textContent = ok ? 'COPIED KQL' : 'COPY FAILED';
+    setTimeout(() => { kqlBtn.textContent = prev; }, 1600);
+    return;
+  }
+  const valueBtn = event.target.closest('[data-copy-value]');
+  if (valueBtn) {
+    const prev = valueBtn.textContent;
+    const ok = await copyTextWithFallback(valueBtn.dataset.copyValue || '');
+    valueBtn.textContent = ok ? 'COPIED' : 'COPY FAILED';
+    setTimeout(() => { valueBtn.textContent = prev; }, 1600);
+  }
+});

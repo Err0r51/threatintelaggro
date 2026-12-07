@@ -39,6 +39,7 @@ Directory.CreateDirectory(Path.Combine(dataDirectory, "keys"));
 builder.Services.AddDataProtection().PersistKeysToFileSystem(new DirectoryInfo(Path.Combine(dataDirectory, "keys")));
 builder.Services.AddSingleton<AppDatabase>();
 builder.Services.AddSingleton<IocCountCache>();
+builder.Services.AddSingleton<ArticleFacetCache>();
 builder.Services.AddSingleton<ManualJobs>();
 builder.Services.AddHostedService(services => services.GetRequiredService<ManualJobs>());
 builder.Services.AddSingleton<AiModelSettingsService>();

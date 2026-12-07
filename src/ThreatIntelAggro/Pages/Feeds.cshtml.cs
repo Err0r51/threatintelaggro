@@ -137,6 +137,43 @@ public class FeedsModel(AppDatabase database, FeedReader reader, ManualJobs? job
         return RedirectToCurrentView();
     }
 
+    public async Task<IActionResult> OnPostRefreshAllAsync(CancellationToken cancellationToken)
+    {
+        var enabled = database.Query("SELECT id FROM feeds WHERE enabled=1 ORDER BY id")
+            .Select(row => long.TryParse(row["id"], out var id) ? id : 0)
+            .Where(id => id > 0)
+            .ToArray();
+        if (enabled.Length == 0)
+        {
+            Notice = "No enabled feeds to refresh.";
+            return RedirectToCurrentView();
+        }
+        if (jobs is not null)
+        {
+            var queued = 0;
+            foreach (var id in enabled)
+            {
+                var status = jobs.EnqueueFeed(id);
+                if (status.State != "failed") queued++;
+            }
+            Notice = queued == enabled.Length
+                ? $"Queued refresh for {queued} enabled feed{(queued == 1 ? "" : "s")}."
+                : $"Queued {queued} of {enabled.Length} enabled feeds (job queue full).";
+            return RedirectToCurrentView();
+        }
+        var totalAdded = 0;
+        var failed = 0;
+        foreach (var id in enabled)
+        {
+            try { totalAdded += await reader.RefreshAsync(id, cancellationToken); }
+            catch (Exception exception) when (exception is not OperationCanceledException) { failed++; }
+        }
+        Notice = failed == 0
+            ? $"Refreshed {enabled.Length} feed{(enabled.Length == 1 ? "" : "s")}; {totalAdded} new article{(totalAdded == 1 ? "" : "s")} found."
+            : $"Refreshed {enabled.Length - failed} of {enabled.Length} feeds ({totalAdded} new); {failed} failed.";
+        return RedirectToCurrentView();
+    }
+
     public IActionResult OnPostToggle(long id)
     {
         database.Execute("UPDATE feeds SET enabled=CASE enabled WHEN 1 THEN 0 ELSE 1 END WHERE id=?", id);
@@ -169,7 +206,15 @@ public class FeedsModel(AppDatabase database, FeedReader reader, ManualJobs? job
             Notice = "The Tailscale Exit Node is unavailable. Check the Tailscale sidecar and proxy.";
             return RedirectToCurrentView();
         }
-        try { database.Execute("UPDATE feeds SET title=?,url=?,interval_hours=?,ioc_auto_approve=?,fetch_route=?,last_checked_utc=NULL WHERE id=?", title, isGitHub ? url : uri!.ToString(), intervalHours, iocAutoApprove, route, id); }
+        var targetUrl = isGitHub ? url! : uri!.ToString();
+        var urlOrRouteChanged = !string.Equals(current?["url"], targetUrl, StringComparison.Ordinal) || !string.Equals(previousRoute, route, StringComparison.Ordinal);
+        try
+        {
+            if (urlOrRouteChanged)
+                database.Execute("UPDATE feeds SET title=?,url=?,interval_hours=?,ioc_auto_approve=?,fetch_route=?,last_checked_utc=NULL WHERE id=?", title, targetUrl, intervalHours, iocAutoApprove, route, id);
+            else
+                database.Execute("UPDATE feeds SET title=?,url=?,interval_hours=?,ioc_auto_approve=?,fetch_route=? WHERE id=?", title, targetUrl, intervalHours, iocAutoApprove, route, id);
+        }
         catch (Exception e) when (e.Message.Contains("UNIQUE", StringComparison.OrdinalIgnoreCase)) { Notice = "Another source already uses that feed URL."; return RedirectToCurrentView(); }
         database.Execute("UPDATE articles SET feed_title=? WHERE feed_id=?", title, id);
         if (iocAutoApprove)
@@ -238,8 +283,8 @@ public class FeedsModel(AppDatabase database, FeedReader reader, ManualJobs? job
         else if (IocApproval == "disabled") conditions.Add("f.ioc_auto_approve=0");
         if (!string.IsNullOrWhiteSpace(Search))
         {
-            conditions.Add("(f.title LIKE ? OR f.url LIKE ?)");
-            var term = $"%{Search.Trim()}%";
+            conditions.Add("(f.title LIKE ? ESCAPE '\\' OR f.url LIKE ? ESCAPE '\\')");
+            var term = $"%{EscapeLike(Search.Trim())}%";
             args.Add(term); args.Add(term);
         }
         var where = conditions.Count == 0 ? "" : "WHERE " + string.Join(" AND ", conditions);
@@ -264,6 +309,8 @@ public class FeedsModel(AppDatabase database, FeedReader reader, ManualJobs? job
         if (Sort is not ("name" or "cadence" or "articles" or "checked" or "status")) Sort = "name";
         if (Direction is not ("asc" or "desc")) Direction = "asc";
     }
+
+    private static string EscapeLike(string value) => value.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("%", "\\%", StringComparison.Ordinal).Replace("_", "\\_", StringComparison.Ordinal);
 
     private IActionResult RedirectToCurrentView() => RedirectToPage("/Feeds", new { search = Search, status = Status, cadence = Cadence, iocApproval = IocApproval, sort = Sort, direction = Direction });
 
