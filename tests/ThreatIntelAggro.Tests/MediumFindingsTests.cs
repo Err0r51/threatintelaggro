@@ -760,7 +760,8 @@ public sealed class MediumFindingsTests
         Assert.Equal(oldAnalysis, article["analysis_json"]);
         Assert.Equal(oldLedger, article["source_ledger_json"]);
         Assert.Equal(0, db.ScalarInt("SELECT COUNT(*) FROM analysis_responses WHERE article_id=1"));
-        Assert.Equal(savedConfig, db.Query("SELECT config_json FROM article_ai_config WHERE article_id=1")[0]["config_json"]);
+        // A reanalysis runs on the current settings, so the saved snapshot is discarded.
+        Assert.Equal(0, db.ScalarInt("SELECT COUNT(*) FROM article_ai_config WHERE article_id=1"));
         Assert.Equal("accepted", db.Query("SELECT status FROM detections WHERE article_id=1 AND local_key='reviewed'")[0]["status"]);
         Assert.False(service.QueueReanalysis(1));
     }
@@ -801,9 +802,9 @@ public sealed class MediumFindingsTests
         var reloaded = new AiModelSettingsService(fixture.Database, config).Read();
         Assert.Equal(1, saved.Revision);
         Assert.Equal(saved, reloaded);
-        Assert.Equal(("provider/model-v2", "low"), reloaded.ForStage("research"));
-        Assert.Equal(("deployment-prod", "high"), reloaded.ForStage("detection-generation"));
-        Assert.Equal(("provider/model-v2", "medium"), reloaded.ForStage("article-analysis"));
+        Assert.Equal(("openai", "provider/model-v2", "low"), reloaded.ResolveStage("research"));
+        Assert.Equal(("openai", "deployment-prod", "high"), reloaded.ResolveStage("detection-generation"));
+        Assert.Equal(("openai", "provider/model-v2", "medium"), reloaded.ResolveStage("article-analysis"));
         Assert.Equal(2, service.Save(saved with { Effort = "high" }).Revision);
     }
 

@@ -15,16 +15,28 @@ namespace ThreatIntelAggro;
 public static class AiProviderIds
 {
     public const string OpenAI = "openai";
+
+    public static string DisplayName(string provider) => provider switch
+    {
+        OpenAI => "OpenAI",
+        _ => provider
+    };
 }
+
+/// <summary>What a provider can do, declared by the app rather than discovered.</summary>
+public sealed record AiProviderCapabilities(bool ForceSearch, bool Background);
 
 /// <summary>
 /// An AI provider call failed. The message is composed by the app and names the provider ID,
 /// never the endpoint or a key.
 /// </summary>
-public sealed class AiProviderException(string message, HttpStatusCode? statusCode, string? responseBody = null)
+public sealed class AiProviderException(string message, HttpStatusCode? statusCode, string? responseBody = null, bool retryable = true)
     : HttpRequestException(message, null, statusCode)
 {
     public string? ResponseBody { get; } = responseBody;
+
+    /// <summary>False when asking again cannot help, such as a response body that is not readable at all.</summary>
+    public bool Retryable { get; } = retryable;
 }
 
 /// <summary>Provider ID → chat client, credential and model list, built from configuration only. Credentials and endpoints are never taken from the UI.</summary>
@@ -36,14 +48,39 @@ public sealed class AiProviderRegistry(IConfiguration configuration, IHttpClient
 
     public string? OpenAIApiKey => First(configuration["AI:Providers:OpenAI:ApiKey"], configuration["OpenAI:ApiKey"], Environment.GetEnvironmentVariable("OPENAI_API_KEY"));
 
-    public bool IsConfigured(string provider) => provider == AiProviderIds.OpenAI && OpenAIApiKey is not null;
+    public bool IsConfigured(string provider) => provider switch
+    {
+        AiProviderIds.OpenAI => OpenAIApiKey is not null,
+        _ => false
+    };
+
+    public bool AnyConfigured => AiModelSettings.KnownProviders.Any(IsConfigured);
+
+    public IReadOnlyList<string> ConfiguredProviders => AiModelSettings.KnownProviders.Where(IsConfigured).ToArray();
+
+    public AiProviderCapabilities Capabilities(string provider) => provider switch
+    {
+        AiProviderIds.OpenAI => new(ForceSearch: true, Background: true),
+        _ => throw new InvalidOperationException($"AI provider '{provider}' is not supported.")
+    };
+
+    /// <summary>What each provider retains, shown beside it in Settings.</summary>
+    public static string RetentionNote(string provider) => provider switch
+    {
+        AiProviderIds.OpenAI => "Requests send store: false. Background analysis keeps a response briefly on OpenAI so it can be polled.",
+        _ => ""
+    };
 
     /// <summary>The configured output cap for a provider, or null when none is configured.</summary>
     public int? ConfiguredMaxOutputTokens(string provider)
     {
-        if (provider != AiProviderIds.OpenAI) return null;
-        foreach (var value in new[] { configuration["AI:Providers:OpenAI:MaxOutputTokens"], configuration["OpenAI:MaxOutputTokens"] })
-            if (!string.IsNullOrWhiteSpace(value) && int.TryParse(value, out var cap)) return Math.Clamp(cap, 1000, 64000);
+        var (keys, max) = provider switch
+        {
+            AiProviderIds.OpenAI => (new[] { configuration["AI:Providers:OpenAI:MaxOutputTokens"], configuration["OpenAI:MaxOutputTokens"] }, 64000),
+            _ => (Array.Empty<string?>(), 0)
+        };
+        foreach (var value in keys)
+            if (!string.IsNullOrWhiteSpace(value) && int.TryParse(value, out var cap)) return Math.Clamp(cap, 1000, max);
         return null;
     }
 
@@ -58,13 +95,28 @@ public sealed class AiProviderRegistry(IConfiguration configuration, IHttpClient
 
     public async Task<IReadOnlyList<string>> ListModelsAsync(string provider, CancellationToken cancellationToken)
     {
-        if (provider != AiProviderIds.OpenAI) throw new InvalidOperationException($"AI provider '{provider}' is not supported.");
         try
         {
-            var models = await OpenAIClientFor().GetOpenAIModelClient().GetModelsAsync(cancellationToken);
-            return models.Value.Select(model => model.Id).Where(id => !string.IsNullOrWhiteSpace(id)).OrderBy(id => id, StringComparer.Ordinal).ToArray();
+            var ids = provider switch
+            {
+                AiProviderIds.OpenAI => await ListOpenAIModelsAsync(cancellationToken),
+                _ => throw new InvalidOperationException($"AI provider '{provider}' is not supported.")
+            };
+            return ids
+                .Where(id => !string.IsNullOrWhiteSpace(id))
+                .OrderBy(id => id, StringComparer.Ordinal)
+                .ToArray();
         }
-        catch (ClientResultException ex) { throw AiStageRunner.ToProviderException(provider, "model-list", ex); }
+        catch (Exception ex) when (AiStageRunner.MapProviderException(provider, "model-list", ex) is { } mapped)
+        {
+            throw mapped;
+        }
+    }
+
+    private async Task<IEnumerable<string>> ListOpenAIModelsAsync(CancellationToken cancellationToken)
+    {
+        var models = await OpenAIClientFor().GetOpenAIModelClient().GetModelsAsync(cancellationToken);
+        return models.Value.Select(model => model.Id);
     }
 
     private OpenAIClient OpenAIClientFor()
@@ -185,6 +237,7 @@ public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, 
     private const int DefaultMaxOutputTokens = 32000;
     private sealed class MaxOutputTokensException(string message) : InvalidOperationException(message) { }
 
+
     public AiProviderRegistry Providers => providers;
 
     public Task<AiStageResult> RunAsync(AiStageRequest request, CancellationToken ct) =>
@@ -195,6 +248,9 @@ public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, 
         var client = providers.GetChatClient(request.Provider);
         var cap = request.MaxOutputTokens ?? providers.ConfiguredMaxOutputTokens(request.Provider) ?? DefaultMaxOutputTokens;
         var (response, rawBody) = await SendAsync(request, token => client.GetResponseAsync(Messages(request), Options(request, cap, background: false), token), ct);
+        var state = ResponseState.From(response, null);
+        if (state.Status is "failed" or "cancelled" or "incomplete")
+            throw new InvalidOperationException(state.ErrorJson ?? $"AI provider '{request.Provider}' ended stage '{request.StageKey}' with status '{state.Status}'.");
         var text = response.Text;
         if (string.IsNullOrWhiteSpace(text))
             throw new AiProviderException($"AI provider '{request.Provider}' returned no output for stage '{request.StageKey}'.", null, string.IsNullOrEmpty(rawBody) ? null : rawBody);
@@ -231,9 +287,29 @@ public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, 
 
         var configuredCap = providers.ConfiguredMaxOutputTokens(request.Provider);
         var cap = maxOutputTokensOverride ?? request.MaxOutputTokens ?? configuredCap ?? DefaultMaxOutputTokens;
-        db.Execute("INSERT INTO analysis_responses(article_id,stage_key,response_id,status,result_text,error,search_citations_json,updated_utc,requested_model,reasoning_effort,config_revision,resume_handle,input_tokens,output_tokens) VALUES(?,?,NULL,'submitting',NULL,NULL,'[]',?,?,?,?,NULL,NULL,NULL) ON CONFLICT(article_id,stage_key) DO UPDATE SET response_id=NULL,status='submitting',result_text=NULL,error=NULL,search_citations_json='[]',updated_utc=excluded.updated_utc,requested_model=excluded.requested_model,reasoning_effort=excluded.reasoning_effort,config_revision=excluded.config_revision,resume_handle=NULL,input_tokens=NULL,output_tokens=NULL",
-            articleId, stageKey, Now(), request.Model, request.Effort, request.Persistence.ConfigRevision);
-        var (submitted, submittedBody) = await SendAsync(request, token => client.GetResponseAsync(Messages(request), Options(request, cap, background: true), token), ct);
+        db.Execute("""
+            INSERT INTO analysis_responses(
+                article_id,stage_key,response_id,status,result_text,error,search_citations_json,updated_utc,
+                requested_model,reasoning_effort,config_revision,resume_handle,input_tokens,output_tokens,provider
+            ) VALUES(?,?,NULL,'submitting',NULL,NULL,'[]',?,?,?,?,NULL,NULL,NULL,?)
+            ON CONFLICT(article_id,stage_key) DO UPDATE SET
+                response_id=NULL,
+                status='submitting',
+                result_text=NULL,
+                error=NULL,
+                search_citations_json='[]',
+                updated_utc=excluded.updated_utc,
+                requested_model=excluded.requested_model,
+                reasoning_effort=excluded.reasoning_effort,
+                config_revision=excluded.config_revision,
+                resume_handle=NULL,
+                input_tokens=NULL,
+                output_tokens=NULL,
+                provider=excluded.provider
+            """,
+            articleId, stageKey, Now(), request.Model, request.Effort, request.Persistence.ConfigRevision, request.Provider);
+        var background = providers.Capabilities(request.Provider).Background;
+        var (submitted, submittedBody) = await SendAsync(request, token => client.GetResponseAsync(Messages(request), Options(request, cap, background), token), ct);
         var state = ResponseState.From(submitted, submittedBody);
         if (string.IsNullOrWhiteSpace(submitted.ResponseId)) throw new InvalidOperationException("OpenAI accepted no background response ID; retry the analysis.");
         var handle = submitted.ContinuationToken is { } token ? Convert.ToBase64String(token.ToBytes().Span) : null;
@@ -253,6 +329,7 @@ public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, 
             return await RunPersistedAsync(request, OutputLimitRetryTokens, ct);
         }
     }
+
 
     private static Func<CancellationToken, Task<ChatResponse>> ContinuationPoll(IChatClient client, string resumeHandle)
     {
@@ -305,21 +382,35 @@ public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, 
         {
             var result = response.Text;
             if (string.IsNullOrEmpty(result))
-                throw new InvalidOperationException("OpenAI marked the background response complete but returned no structured output (possibly a refusal or incomplete response).");
+                throw new InvalidOperationException(NoOutputMessage(request.Provider));
             var citations = ExtractCitations(response);
             var (input, output) = (response.Usage?.InputTokenCount, response.Usage?.OutputTokenCount);
             db.Execute("UPDATE analysis_responses SET status='completed',actual_model=COALESCE(?,actual_model),result_text=?,search_citations_json=?,error=NULL,input_tokens=?,output_tokens=?,updated_utc=? WHERE article_id=? AND stage_key=?", response.ModelId, result, citations, input, output, Now(), articleId, stageKey);
             return new AiStageResult(result, citations, response.ModelId, input, output);
         }
         var reachedOutputLimit = response.FinishReason == ChatFinishReason.Length;
+        var fallback = EndedMessage(request.Provider, state.Status);
         var error = state.ErrorJson ?? (reachedOutputLimit
-            ? "OpenAI ended this stage before returning complete structured output because it reached max_output_tokens. Raise OpenAI:MaxOutputTokens and retry."
-            : state.IncompleteDetailsJson ?? $"OpenAI background response ended with status '{state.Status}'.");
-        error = Clean(error, 700, $"OpenAI background response ended with status '{state.Status}'.");
+            ? OutputLimitMessage(request.Provider)
+            : state.IncompleteDetailsJson ?? fallback);
+        error = Clean(error, 700, fallback);
         db.Execute("UPDATE analysis_responses SET status='failed',error=?,updated_utc=? WHERE article_id=? AND stage_key=?", error, Now(), articleId, stageKey);
         if (reachedOutputLimit) throw new MaxOutputTokensException(error);
         throw new InvalidOperationException(error);
     }
+
+    // OpenAI keeps the wording it had as the only provider. Other providers are named in the same messages.
+    private static string NoOutputMessage(string provider) => provider == AiProviderIds.OpenAI
+        ? "OpenAI marked the background response complete but returned no structured output (possibly a refusal or incomplete response)."
+        : $"{AiProviderIds.DisplayName(provider)} returned no output for this stage (possibly a refusal or incomplete response).";
+
+    private static string EndedMessage(string provider, string status) => provider == AiProviderIds.OpenAI
+        ? $"OpenAI background response ended with status '{status}'."
+        : $"{AiProviderIds.DisplayName(provider)} ended this stage with status '{status}'.";
+
+    private static string OutputLimitMessage(string provider) => provider == AiProviderIds.OpenAI
+        ? "OpenAI ended this stage before returning complete structured output because it reached max_output_tokens. Raise OpenAI:MaxOutputTokens and retry."
+        : $"{AiProviderIds.DisplayName(provider)} ended this stage before returning complete output because it reached its output cap. Raise AI:Providers:{AiProviderIds.DisplayName(provider)}:MaxOutputTokens and retry.";
 
     private AiStageResult StoredResult(Dictionary<string, string?> row) => new(row["result_text"]!, row["search_citations_json"] ?? "[]", row["actual_model"],
         long.TryParse(row["input_tokens"], out var input) ? input : null, long.TryParse(row["output_tokens"], out var output) ? output : null);
@@ -336,7 +427,7 @@ public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, 
         return [new ChatMessage(ChatRole.User, contents)];
     }
 
-    private static ChatOptions Options(AiStageRequest request, int maxOutputTokens, bool background)
+    private ChatOptions Options(AiStageRequest request, int maxOutputTokens, bool background)
     {
         var options = new ChatOptions
         {
@@ -351,7 +442,7 @@ public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, 
         if (request.Search != AiSearchMode.None)
         {
             options.Tools = [new HostedWebSearchTool()];
-            if (request.Search == AiSearchMode.Required) options.ToolMode = ChatToolMode.RequireAny;
+            if (request.Search == AiSearchMode.Required && providers.Capabilities(request.Provider).ForceSearch) options.ToolMode = ChatToolMode.RequireAny;
         }
         if (request.Provider == AiProviderIds.OpenAI) options.RawRepresentationFactory = _ => OpenAIRawOptions(request);
         return options;
@@ -387,15 +478,41 @@ public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, 
         var capture = new StrongBox<string?>();
         RawResponseCapture.Current.Value = capture;
         try { var response = await send(timeout.Token); return (response, capture.Value); }
-        catch (ClientResultException ex) { throw ToProviderException(request.Provider, request.StageKey, ex); }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             throw new AiProviderException($"AI provider '{request.Provider}' request for stage '{request.StageKey}' timed out after {request.RequestTimeout.TotalSeconds:0} seconds.", null);
         }
-        catch (HttpRequestException ex) when (ex is not AiProviderException)
+        catch (Exception ex) when (MapProviderException(request.Provider, request.StageKey, ex) is { } mapped)
         {
-            throw new AiProviderException($"AI provider '{request.Provider}' request for stage '{request.StageKey}' failed: {FailureKind(ex)}.", ex.StatusCode);
+            throw mapped;
         }
+    }
+
+    /// <summary>Maps any SDK or transport failure to an app-composed message that never chains raw exception text, so no endpoint or key reaches the article error.</summary>
+    public static AiProviderException? MapProviderException(string provider, string stage, Exception ex)
+    {
+        var failed = $"AI provider '{provider}' request for stage '{stage}' failed";
+        return ex switch
+        {
+            AiProviderException => null,
+            ClientResultException clientResult => ToProviderException(provider, stage, clientResult),
+            HttpRequestException http => new AiProviderException($"{failed}: {FailureKind(http)}.", http.StatusCode),
+            // A response body that breaks off or cannot be read mid-stream: never pass the raw message on.
+            IOException or ObjectDisposedException => new AiProviderException($"{failed}: the connection was interrupted while reading the response.", null),
+            // An unreadable body is not a transient fault: polling it again returns the same page.
+            JsonException => new AiProviderException($"{failed}: the response could not be read.", null, retryable: false),
+            _ => null
+        };
+    }
+
+    private static AiProviderException Compose(string provider, string stage, HttpStatusCode status, string? reason, string? requestId, string? body)
+    {
+        var snippet = CleanDiagnosticSnippet(body ?? "", 1200);
+        var details = $"AI provider '{provider}' request for stage '{stage}' returned HTTP {(int)status} {reason ?? status.ToString()}.";
+        if (!string.IsNullOrWhiteSpace(requestId)) details += $" Request ID: {Limit(requestId, 160)}.";
+        if (!string.IsNullOrWhiteSpace(snippet)) details += $" Response body: {snippet}";
+        // The original body goes to diagnostics, which apply their own retention limit; the message gets a cleaned snippet.
+        return new AiProviderException(details, status, string.IsNullOrEmpty(body) ? null : body);
     }
 
     /// <summary>Composes the failure text itself: provider ID, stage, HTTP status or failure kind, request ID and a body snippet. Raw exception text, hosts and keys never reach the article error.</summary>
@@ -404,16 +521,10 @@ public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, 
         var response = ex.GetRawResponse();
         if (ex.Status == 0 || response is null)
             return new AiProviderException($"AI provider '{provider}' request for stage '{stage}' failed: {FailureKind(ex)}.", null);
-        var status = (HttpStatusCode)ex.Status;
-        var requestId = response.Headers.TryGetValue("x-request-id", out var id) ? Limit(id ?? "", 160) : response.Headers.TryGetValue("request-id", out var otherId) ? Limit(otherId ?? "", 160) : "";
-        // The original body goes to diagnostics, which apply their own retention limit; the message gets a cleaned snippet.
-        string rawBody;
-        try { rawBody = response.Content.ToString(); } catch (InvalidOperationException) { rawBody = ""; }
-        var body = CleanDiagnosticSnippet(rawBody, 1200);
-        var details = $"AI provider '{provider}' request for stage '{stage}' returned HTTP {ex.Status} {response.ReasonPhrase}.";
-        if (!string.IsNullOrWhiteSpace(requestId)) details += $" Request ID: {requestId}.";
-        if (!string.IsNullOrWhiteSpace(body)) details += $" Response body: {body}";
-        return new AiProviderException(details, status, string.IsNullOrEmpty(rawBody) ? null : rawBody);
+        var requestId = response.Headers.TryGetValue("x-request-id", out var id) ? id : response.Headers.TryGetValue("request-id", out var otherId) ? otherId : null;
+        string body;
+        try { body = response.Content.ToString(); } catch (InvalidOperationException) { body = ""; }
+        return Compose(provider, stage, (HttpStatusCode)ex.Status, response.ReasonPhrase, requestId, body);
     }
 
     private static string FailureKind(Exception ex)
@@ -434,7 +545,8 @@ public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, 
         return "connection failed";
     }
 
-    private static bool IsTransient(AiProviderException ex) => ex.StatusCode is null or HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests || (int?)ex.StatusCode >= 500;
+    private static bool IsTransient(AiProviderException ex) =>
+        ex.Retryable && (ex.StatusCode is null or HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests || (int?)ex.StatusCode >= 500);
 
     internal static string ExtractCitations(ChatResponse response)
     {
@@ -493,6 +605,7 @@ public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, 
             string? Raw(string name) => root.TryGetProperty(name, out var node) && node.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined) ? node.GetRawText() : null;
             return new(status, Raw("error"), Raw("incomplete_details"));
         }
+
 
         private static JsonDocument? TryParse(string? body)
         {

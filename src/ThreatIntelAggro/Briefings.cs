@@ -158,27 +158,29 @@ public sealed class AiBriefingWriter(AiStageRunner runner, IConfiguration config
                 $"{articles.Count} applicable article(s) matched followed vendors, industries, or products. " + string.Join(" ", articles.Take(3).Select(a => a.ExecutiveSummary.Length > 0 ? a.ExecutiveSummary : a.Summary)),
                 detections.Count == 0 ? "No detection drafts were linked to the applicable articles." : string.Join("; ", detections.Select(x => x["alert_title"])),
                 string.Join("; ", articles.Select(a => a.IocSummary).Where(x => x.Length > 0).Distinct()) is { Length: > 0 } iocs ? iocs : "No supported IOCs were reported in the applicable article analyses.");
-        if (!runner.Providers.IsConfigured(AiProviderIds.OpenAI)) throw new InvalidOperationException("Briefing generation needs an OpenAI credential, or configure a mock provider for local development.");
+        if (!runner.Providers.AnyConfigured) throw new InvalidOperationException("Briefing generation needs an AI provider credential, or configure a mock provider for local development.");
         var ai = settings.Read();
         if (!ai.IsConfigured) throw new InvalidOperationException("Choose a configured AI model in Settings before generating briefings.");
+        var (provider, model, effort) = ai.ResolveStage("briefing-generation");
+        if (!runner.Providers.IsConfigured(provider)) throw new InvalidOperationException($"Briefing generation needs an {AiProviderIds.DisplayName(provider)} credential, or choose another provider in Settings.");
         var input = JsonSerializer.Serialize(new { articles, detections = detections.Select(d => new { title = d["alert_title"], description = d["description"], severity = d["severity"], article = d["article_title"] }) });
         AiStageResult result;
         try
         {
-            result = await runner.RunAsync(new AiStageRequest("briefing-generation", AiProviderIds.OpenAI, ai.Model, ai.Effort.Length > 0 ? ai.Effort : null, prompt, input)
+            result = await runner.RunAsync(new AiStageRequest("briefing-generation", provider, model, effort, prompt, input)
             {
                 Schema = BriefingSchema, SchemaName = "daily_threat_briefing", MaxOutputTokens = 4000, RequestTimeout = TimeSpan.FromMinutes(2)
             }, ct);
         }
         catch (AiProviderException ex) when (ex.StatusCode is { } status)
         {
-            throw new BriefingGenerationException($"AI provider '{AiProviderIds.OpenAI}' briefing request failed with HTTP {(int)status}.", ex.ResponseBody, ex);
+            throw new BriefingGenerationException($"AI provider '{provider}' briefing request failed with HTTP {(int)status}.", ex.ResponseBody, ex);
         }
         catch (AiProviderException ex) when (!string.IsNullOrEmpty(ex.ResponseBody))
         {
             throw new BriefingGenerationException($"Briefing response could not be parsed: {ex.Message}", ex.ResponseBody, ex);
         }
-        log.LogInformation("Briefing generated with provider {Provider}, model {Model}; input tokens {InputTokens}, output tokens {OutputTokens}", AiProviderIds.OpenAI, result.ActualModel ?? ai.Model, result.InputTokens, result.OutputTokens);
+        log.LogInformation("Briefing generated with provider {Provider}, model {Model}; input tokens {InputTokens}, output tokens {OutputTokens}", provider, result.ActualModel ?? model, result.InputTokens, result.OutputTokens);
         try
         {
             using var parsed = JsonDocument.Parse(result.Text); var root = parsed.RootElement;

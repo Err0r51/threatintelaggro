@@ -128,7 +128,8 @@ public sealed class ArticleGroupingAiReviewer(
         CancellationToken cancellationToken)
     {
         var settings = ArticleGroupingAiSettings.Read(database);
-        if (!settings.Enabled || !runner.Providers.IsConfigured(AiProviderIds.OpenAI))
+        var (provider, model) = ReviewModel();
+        if (!settings.Enabled || !runner.Providers.IsConfigured(provider))
             return 0;
 
         var existingPairs = new HashSet<(long Left, long Right)>();
@@ -153,9 +154,6 @@ public sealed class ArticleGroupingAiReviewer(
             .Where(x => x.Id > 0)
             .ToDictionary(x => x.Id, x => x.Row);
 
-        var configuredModel = modelSettings?.Read().Model;
-        var model = string.IsNullOrWhiteSpace(configuredModel) ? DefaultModel : configuredModel.Trim();
-
         var existingCacheKeys = database.Query("SELECT cache_key FROM article_group_ai_reviews")
             .Select(r => r["cache_key"]!)
             .ToHashSet(StringComparer.Ordinal);
@@ -177,7 +175,7 @@ public sealed class ArticleGroupingAiReviewer(
             callsMade++;
             try
             {
-                var decision = await EvaluatePairAsync(candidate, leftPacket, rightPacket, model, cancellationToken);
+                var decision = await EvaluatePairAsync(candidate, leftPacket, rightPacket, provider, model, cancellationToken);
                 if (decision is null) continue;
 
                 database.Execute("""
@@ -233,6 +231,7 @@ public sealed class ArticleGroupingAiReviewer(
         AmbiguousTopicCandidate candidate,
         ArticlePacket left,
         ArticlePacket right,
+        string provider,
         string model,
         CancellationToken cancellationToken)
     {
@@ -285,7 +284,7 @@ public sealed class ArticleGroupingAiReviewer(
         });
 
         var result = await runner.RunAsync(
-            new AiStageRequest("group-membership-review", AiProviderIds.OpenAI, model, "low", instructions, input)
+            new AiStageRequest("group-membership-review", provider, model, "low", instructions, input)
             {
                 Schema = schema,
                 SchemaName = "article_group_membership_review",
@@ -323,6 +322,15 @@ public sealed class ArticleGroupingAiReviewer(
         if (reason.Length == 0) reason = "AI membership review.";
 
         return new ReviewDecision(relationship, anchorLabel, reason, citations, accepted);
+    }
+
+    // The review runs on the default provider and model as a pair. Without a saved default model it uses OpenAI.
+    private (string Provider, string Model) ReviewModel()
+    {
+        var ai = modelSettings?.Read();
+        return ai is null || string.IsNullOrWhiteSpace(ai.Model)
+            ? (AiProviderIds.OpenAI, DefaultModel)
+            : (ai.DefaultProvider, ai.Model.Trim());
     }
 
     private static bool IsValidCitation(CitationItem citation, IReadOnlyDictionary<string, string> sourceTexts)

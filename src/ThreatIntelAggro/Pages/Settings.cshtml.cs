@@ -48,6 +48,18 @@ public sealed class SettingsModel(AppDatabase database, AiModelSettingsService a
     [BindProperty] public string DetectionEffort { get; set; } = "";
     [BindProperty] public string RepairModel { get; set; } = "";
     [BindProperty] public string RepairEffort { get; set; } = "";
+    [BindProperty] public string AiProvider { get; set; } = "";
+    [BindProperty] public string ResearchProvider { get; set; } = "";
+    [BindProperty] public string ArticleProvider { get; set; } = "";
+    [BindProperty] public string DetectionProvider { get; set; } = "";
+    [BindProperty] public string RepairProvider { get; set; } = "";
+    [BindProperty] public string GroupingProvider { get; set; } = "";
+    [BindProperty] public string GroupingModel { get; set; } = "";
+    [BindProperty] public string GroupingEffort { get; set; } = "";
+    [BindProperty] public string ModelListProvider { get; set; } = "";
+    public IReadOnlyList<AiProviderStatus> ProviderStatuses { get; private set; } = [];
+    public bool AiProvidersReady { get; private set; }
+    public bool ShowStageOverrides { get; private set; }
     [BindProperty] public string IocExclusion { get; set; } = "";
     [BindProperty] public int IpExpiryDays { get; set; } = ExpirySettings.DefaultIpDays;
     [BindProperty] public int DomainExpiryDays { get; set; } = ExpirySettings.DefaultDomainDays;
@@ -63,6 +75,30 @@ public sealed class SettingsModel(AppDatabase database, AiModelSettingsService a
     [TempData] public string? GeneratedApiKey { get; set; }
 
     public string DefaultFetchRoute => HomeFeedRoute.DefaultRoute(database);
+
+    /// <summary>
+    /// Provider choices for a select: configured providers, plus the stored value when it is no longer configured so the
+    /// form never silently changes it. The default select's empty value means OpenAI.
+    /// </summary>
+    public IReadOnlyList<(string Value, string Label)> ProviderOptions(string current, bool isDefault)
+    {
+        var options = new List<(string, string)>
+        {
+            ("", isDefault ? DefaultOpenAiLabel() : "Inherit default")
+        };
+        foreach (var status in ProviderStatuses)
+        {
+            if (isDefault && status.Id == AiProviderIds.OpenAI) continue;
+            if (status.Configured) options.Add((status.Id, status.DisplayName));
+            else if (status.Id == current) options.Add((status.Id, $"{status.DisplayName} · missing"));
+        }
+        return options;
+    }
+
+    private string DefaultOpenAiLabel() =>
+        ProviderStatuses.Any(x => x.Id == AiProviderIds.OpenAI && !x.Configured)
+            ? $"{AiProviderIds.DisplayName(AiProviderIds.OpenAI)} · missing"
+            : AiProviderIds.DisplayName(AiProviderIds.OpenAI);
 
     public Task<bool> CheckHomeRouteAsync(CancellationToken cancellationToken) =>
         homeRoute?.CheckAvailabilityAsync(cancellationToken) ?? Task.FromResult(false);
@@ -92,27 +128,69 @@ public sealed class SettingsModel(AppDatabase database, AiModelSettingsService a
 
     public IActionResult OnPostSaveAiSettings()
     {
+        AiProvider = (AiProvider ?? "").Trim();
         AiModel = (AiModel ?? "").Trim();
         AiEffort ??= "";
+        ResearchProvider = (ResearchProvider ?? "").Trim();
         ResearchModel = (ResearchModel ?? "").Trim();
         ResearchEffort ??= "";
+        ArticleProvider = (ArticleProvider ?? "").Trim();
         ArticleModel = (ArticleModel ?? "").Trim();
         ArticleEffort ??= "";
+        DetectionProvider = (DetectionProvider ?? "").Trim();
         DetectionModel = (DetectionModel ?? "").Trim();
         DetectionEffort ??= "";
+        RepairProvider = (RepairProvider ?? "").Trim();
         RepairModel = (RepairModel ?? "").Trim();
         RepairEffort ??= "";
+        GroupingProvider = (GroupingProvider ?? "").Trim();
+        GroupingModel = (GroupingModel ?? "").Trim();
+        GroupingEffort ??= "";
+        // A provider chosen in the form must have a credential. An empty default provider still means OpenAI
+        // and can be saved before its credential is added. Every failing stage is reported at once.
+        var chosenProviders = new[]
+        {
+            ("default model", AiProvider),
+            ("research", ResearchProvider),
+            ("article analysis", ArticleProvider),
+            ("detection generation", DetectionProvider),
+            ("KQL repair", RepairProvider),
+            ("group naming", GroupingProvider)
+        };
+        // Only these errors block the save. Blank optional fields also put binding errors into ModelState, so its
+        // error count says nothing about this form.
+        var missingProviders = chosenProviders
+            .Where(x => x.Item2.Length > 0 && AiModelSettings.IsKnownProvider(x.Item2) && !aiProviders.IsConfigured(x.Item2))
+            .ToArray();
+        if (missingProviders.Length > 0)
+        {
+            ModelState.Clear();
+            foreach (var (stage, provider) in missingProviders)
+                ModelState.AddModelError(string.Empty, $"The {stage} provider {AiProviderIds.DisplayName(provider)} is not configured. Add its credential through deployment configuration, or choose another provider.");
+            ShowStageOverrides = true;
+            Notice = null;
+            Load(preserveAiInput: true);
+            return Page();
+        }
         try
         {
             CurrentAiSettings = aiModelSettings.Save(new AiModelSettings(AiModel, AiEffort,
                 ResearchModel, ResearchEffort, ArticleModel, ArticleEffort,
-                DetectionModel, DetectionEffort, RepairModel, RepairEffort));
+                DetectionModel, DetectionEffort, RepairModel, RepairEffort,
+                Provider: AiProvider,
+                ResearchProvider: ResearchProvider,
+                ArticleProvider: ArticleProvider,
+                DetectionProvider: DetectionProvider,
+                RepairProvider: RepairProvider,
+                GroupingProvider: GroupingProvider,
+                GroupingModel: GroupingModel,
+                GroupingEffort: GroupingEffort));
             Notice = "AI model settings saved. They apply to analyses that start from now on.";
             return RedirectToPage();
         }
         catch (ArgumentException ex)
         {
-            ModelState.AddModelError(string.Empty, ex.Message);
+            ModelState.AddModelError(string.Empty, ex.ParamName is null ? ex.Message : ex.Message.Replace($" (Parameter '{ex.ParamName}')", "", StringComparison.Ordinal));
             Notice = null;
             Load(preserveAiInput: true);
             return Page();
@@ -191,9 +269,12 @@ public sealed class SettingsModel(AppDatabase database, AiModelSettingsService a
 
     public async Task<IActionResult> OnPostRefreshModelsAsync(CancellationToken cancellationToken)
     {
-        if (!aiProviders.IsConfigured(AiProviderIds.OpenAI))
+        var provider = AiModelSettings.IsKnownProvider(ModelListProvider) ? ModelListProvider : AiProviderIds.OpenAI;
+        if (!aiProviders.IsConfigured(provider))
         {
-            Notice = "Add the OpenAI API key through deployment configuration before loading model IDs.";
+            Notice = provider == AiProviderIds.OpenAI
+                ? "Add the OpenAI API key through deployment configuration before loading model IDs."
+                : $"Add the {AiProviderIds.DisplayName(provider)} configuration through deployment configuration before loading model IDs.";
             Load();
             return Page();
         }
@@ -201,12 +282,12 @@ public sealed class SettingsModel(AppDatabase database, AiModelSettingsService a
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(TimeSpan.FromSeconds(20));
-            AvailableModels = await aiProviders.ListModelsAsync(AiProviderIds.OpenAI, timeout.Token);
-            Notice = $"Loaded {AvailableModels.Count} model IDs. Choose one below or enter a deployment ID manually.";
+            AvailableModels = await aiProviders.ListModelsAsync(provider, timeout.Token);
+            Notice = $"Loaded {AvailableModels.Count} model IDs from {AiProviderIds.DisplayName(provider)}. Choose one below or enter a deployment ID manually.";
         }
         catch (Exception ex) when (ex is HttpRequestException or System.Text.Json.JsonException or OperationCanceledException && !cancellationToken.IsCancellationRequested)
         {
-            Notice = "Could not load model IDs from OpenAI. Check the credential and network, or enter a model/deployment ID manually.";
+            Notice = $"Could not load model IDs from {AiProviderIds.DisplayName(provider)}. Check the credential and network, or enter a model/deployment ID manually.";
         }
         Load();
         return Page();
@@ -407,6 +488,24 @@ public sealed class SettingsModel(AppDatabase database, AiModelSettingsService a
             DetectionEffort = CurrentAiSettings.DetectionEffort;
             RepairModel = CurrentAiSettings.RepairModel;
             RepairEffort = CurrentAiSettings.RepairEffort;
+            AiProvider = CurrentAiSettings.Provider;
+            ResearchProvider = CurrentAiSettings.ResearchProvider;
+            ArticleProvider = CurrentAiSettings.ArticleProvider;
+            DetectionProvider = CurrentAiSettings.DetectionProvider;
+            RepairProvider = CurrentAiSettings.RepairProvider;
+            GroupingProvider = CurrentAiSettings.GroupingProvider;
+            GroupingModel = CurrentAiSettings.GroupingModel;
+            GroupingEffort = CurrentAiSettings.GroupingEffort;
+        }
+        ProviderStatuses = AiModelSettings.KnownProviders
+            .Select(id => new AiProviderStatus(id, AiProviderIds.DisplayName(id), aiProviders.IsConfigured(id), AiProviderRegistry.RetentionNote(id)))
+            .ToArray();
+        AiProvidersReady = CurrentAiSettings.IsConfigured && CurrentAiSettings.ProvidersInUse().All(aiProviders.IsConfigured);
+        if (!aiProviders.IsConfigured(ModelListProvider))
+        {
+            ModelListProvider = aiProviders.IsConfigured(CurrentAiSettings.DefaultProvider)
+                ? CurrentAiSettings.DefaultProvider
+                : aiProviders.ConfiguredProviders.FirstOrDefault() ?? AiProviderIds.OpenAI;
         }
         ApiKeyActive = !string.IsNullOrWhiteSpace(IocExclusionSettings.Get(database, "api_key_current_hash"));
         ApiKeyLastRotatedUtc = IocExclusionSettings.Get(database, "api_key_last_rotated_utc");
@@ -427,3 +526,5 @@ public sealed class SettingsModel(AppDatabase database, AiModelSettingsService a
         OtherExpiryDays = ExpiryDays.Other;
     }
 }
+
+public sealed record AiProviderStatus(string Id, string DisplayName, bool Configured, string RetentionNote);

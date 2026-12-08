@@ -131,7 +131,7 @@ public sealed class ArticleGroupingTests
         var candidates = grouping.Build(ReadArticles(db), "topics");
         var handler = new NamingResponseHandler();
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["OpenAI:ApiKey"] = "fixture-key" }).Build();
-        var generator = new AiArticleGroupNameGenerator(AiTestWiring.Runner(handler, db, configuration), grouping, NullLogger<AiArticleGroupNameGenerator>.Instance);
+        var generator = new AiArticleGroupNameGenerator(AiTestWiring.Runner(handler, db, configuration), new AiModelSettingsService(db, configuration), grouping, NullLogger<AiArticleGroupNameGenerator>.Instance);
 
         var named = await generator.EnsureNamesAsync(candidates, CancellationToken.None);
 

@@ -45,11 +45,22 @@ docker compose -f compose.yaml -f compose.dev.yaml up --build
 
 ## AI settings
 
-Choose the default model and reasoning effort in Settings. Refreshing the model list makes no generation request. Per-stage overrides cover research, article analysis, detection generation, and KQL repair. Each analysis keeps its settings across retries. Credentials come from deployment configuration.
+Choose the default provider, model and reasoning effort in Settings. Per-stage overrides cover research, article analysis, detection generation, KQL repair and article group naming. Each override stores its provider and model as a pair. A blank override inherits the default pair, so changing the default provider never pairs one provider's model ID with another provider. Effort inherits separately. A model saved without a provider is stored with the default provider.
 
-The application uses OpenAI's Responses API. KQL assistance and validation use `https://mcp.xdrinternals.com` when available. Provider errors and validation results appear in the application.
+Each analysis keeps the providers, models and efforts it started with across retries. A reanalysis uses the current settings. When an analysis's saved provider is no longer configured, the article fails before any request, and the next retry uses the current settings.
 
-For a source installation, `OpenAI__ApiKey` is also supported. `OpenAI__MaxOutputTokens` sets the output cap between 1,000 and 64,000 tokens. Add these explicitly to the service environment if using Compose.
+Credentials and endpoints come from deployment configuration only. Settings shows whether each provider is configured, never the values, and lists what each provider retains. OpenAI requests send `store: false`; background analysis keeps a response on OpenAI briefly so it can be polled. The README's AI data processing section has the details. **Load model IDs** lists the selected provider's models and makes no generation request. Settings lists the providers this version supports: OpenAI.
+
+| Setting | Purpose |
+| --- | --- |
+| `AI__Providers__OpenAI__ApiKey` | OpenAI credential. `OpenAI__ApiKey` and `OPENAI_API_KEY` are still read as fallbacks |
+| `AI__Providers__OpenAI__MaxOutputTokens` | OpenAI output cap, 1,000–64,000 tokens. Falls back to `OpenAI__MaxOutputTokens`, then 32,000. Without a configured cap, a stage that hits the limit is retried once at 64,000 |
+| `KqlValidator__Enabled` | `false` stops sending generated KQL to the validator; detections then show validation as unavailable. Default `true` |
+| `KqlValidator__Endpoint` | Validator endpoint, default `https://mcp.xdrinternals.com/mcp` |
+
+OpenAI requests use the Responses API with `store: false`. Analysis stages run in background mode, which keeps a response on OpenAI briefly so it can be polled; an analysis resumes polling the same response after a restart. KQL assistance and validation use the validator endpoint unless it is switched off. Provider errors and validation results appear in the application; they name the provider, not its endpoint.
+
+For Compose, add these settings explicitly to the service environment.
 
 ## Optional Tailscale feed routing
 
