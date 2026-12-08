@@ -53,6 +53,9 @@ builder.Services.AddSingleton<ArticleGroupingService>();
 builder.Services.AddHttpClient(AiProviderRegistry.OpenAIHttpClientName, client => client.Timeout = Timeout.InfiniteTimeSpan)
     .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false, PooledConnectionLifetime = TimeSpan.FromMinutes(10) })
     .SetHandlerLifetime(Timeout.InfiniteTimeSpan);
+builder.Services.AddHttpClient(AiProviderRegistry.AnthropicHttpClientName, client => client.Timeout = Timeout.InfiniteTimeSpan)
+    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false, PooledConnectionLifetime = TimeSpan.FromMinutes(10) })
+    .SetHandlerLifetime(Timeout.InfiniteTimeSpan);
 builder.Services.AddSingleton<AiProviderRegistry>();
 builder.Services.AddSingleton<AiStageRunner>();
 builder.Services.AddSingleton<AiArticleGroupNameGenerator>();

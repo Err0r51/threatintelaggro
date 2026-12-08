@@ -49,16 +49,20 @@ Choose the default provider, model and reasoning effort in Settings. Per-stage o
 
 Each analysis keeps the providers, models and efforts it started with across retries. A reanalysis uses the current settings. When an analysis's saved provider is no longer configured, the article fails before any request, and the next retry uses the current settings.
 
-Credentials and endpoints come from deployment configuration only. Settings shows whether each provider is configured, never the values, and lists what each provider retains. OpenAI requests send `store: false`; background analysis keeps a response on OpenAI briefly so it can be polled. The README's AI data processing section has the details. **Load model IDs** lists the selected provider's models and makes no generation request. Settings lists the providers this version supports: OpenAI.
+Credentials and endpoints come from deployment configuration only. Settings shows whether each provider is configured, never the values, and lists what each provider retains. OpenAI requests send `store: false`; background analysis keeps a response on OpenAI briefly so it can be polled. Anthropic requests use only features eligible for Zero Data Retention, which is agreed per organization with Anthropic; some models require 30-day retention. The README's AI data processing section has the details. **Load model IDs** lists the selected provider's models and makes no generation request. Settings lists the providers this version supports: OpenAI and Anthropic.
 
 | Setting | Purpose |
 | --- | --- |
 | `AI__Providers__OpenAI__ApiKey` | OpenAI credential. `OpenAI__ApiKey` and `OPENAI_API_KEY` are still read as fallbacks |
 | `AI__Providers__OpenAI__MaxOutputTokens` | OpenAI output cap, 1,000–64,000 tokens. Falls back to `OpenAI__MaxOutputTokens`, then 32,000. Without a configured cap, a stage that hits the limit is retried once at 64,000 |
+| `AI__Providers__Anthropic__ApiKey` | Anthropic credential. `ANTHROPIC_API_KEY` is read as a fallback |
+| `AI__Providers__Anthropic__MaxOutputTokens` | Anthropic output cap, 1,000–128,000 tokens, default 32,000. Without a configured cap, a stage that hits the limit is retried once at 64,000 |
 | `KqlValidator__Enabled` | `false` stops sending generated KQL to the validator; detections then show validation as unavailable. Default `true` |
 | `KqlValidator__Endpoint` | Validator endpoint, default `https://mcp.xdrinternals.com/mcp` |
 
 OpenAI requests use the Responses API with `store: false`. Analysis stages run in background mode, which keeps a response on OpenAI briefly so it can be polled; an analysis resumes polling the same response after a restart. KQL assistance and validation use the validator endpoint unless it is switched off. Provider errors and validation results appear in the application; they name the provider, not its endpoint.
+
+Anthropic requests use the Messages API and run synchronously, streamed, for up to 30 minutes per stage; a stage that is running when the app restarts is submitted again. Anthropic does not allow web search to be forced, so a stage that requires search states the requirement and is retried once if the reply contains no web-search result. Anthropic cannot compile the article-analysis schema, so on Anthropic that stage and its repair receive the schema in their instructions and are checked by the app's own validation instead. Effort uses the same level names; `none` maps to `low`, because Claude 5 models always think. The app sends no `thinking` field and relies on the model default, so use a Claude 5 model: Opus 4.8 and 4.7 run without thinking when the field is omitted, and Sonnet 4.5 and Haiku 4.5 reject effort. A long web-search turn that Anthropic pauses (stop reason `pause_turn`) is not continued; the stage fails and can be retried.
 
 For Compose, add these settings explicitly to the service environment.
 

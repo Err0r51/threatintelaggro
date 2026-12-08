@@ -27,8 +27,8 @@ public sealed record AiModelSettings(
     public const string GroupNamingStage = "group-naming";
 
     /// <summary>The closed set of provider IDs.</summary>
-    public static IReadOnlyList<string> KnownProviders { get; } = [AiProviderIds.OpenAI];
-    public static bool IsKnownProvider(string? provider) => provider is AiProviderIds.OpenAI;
+    public static IReadOnlyList<string> KnownProviders { get; } = [AiProviderIds.OpenAI, AiProviderIds.Anthropic];
+    public static bool IsKnownProvider(string? provider) => provider is AiProviderIds.OpenAI or AiProviderIds.Anthropic;
 
     public bool IsConfigured => !string.IsNullOrWhiteSpace(Model) && IsValidEffort(Effort);
 

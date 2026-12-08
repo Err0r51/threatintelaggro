@@ -24,9 +24,12 @@ Built with ASP.NET Core Razor Pages and SQLite. Runs in a Docker container with 
 
 ## AI data processing
 
-All data submitted for analysis is processed by AI and sent to the provider chosen for each stage in Settings; this version supports OpenAI. This includes feed and article content, URLs, uploaded screenshots, extracted text, and briefing inputs. Check that you may share this data under its Traffic Light Protocol (TLP) designation, applicable privacy law, and your organization's rules. Review AI-generated findings and detection drafts before using them.
+All data submitted for analysis is processed by AI and sent to the provider chosen for each stage in Settings: OpenAI or Anthropic. This includes feed and article content, URLs, uploaded screenshots, extracted text, and briefing inputs. Check that you may share this data under its Traffic Light Protocol (TLP) designation, applicable privacy law, and your organization's rules. Review AI-generated findings and detection drafts before using them.
 
-What OpenAI retains: every request sends `store: false`. Analysis stages use background mode, which keeps a response on OpenAI for a short time so the app can poll it; see OpenAI's background-mode documentation for the current retention period.
+What each provider retains:
+
+- **OpenAI.** Every request sends `store: false`. Analysis stages use background mode, which keeps a response on OpenAI for a short time so the app can poll it; see OpenAI's background-mode documentation for the current retention period.
+- **Anthropic.** The app uses only features eligible for Zero Data Retention: the Messages API, structured output and basic web search (`web_search_20250305`, without dynamic filtering). It does not use the Batch API, the Files API or code execution. Zero Data Retention is agreed per organization with Anthropic, not per request, and some models ("Covered Models") require 30-day retention. Structured output caches the JSON schema, not the content, for up to 24 hours.
 
 Generated KQL is sent to the KQL validator (`mcp.xdrinternals.com` by default) unless `KqlValidator__Enabled` is `false`.
 
