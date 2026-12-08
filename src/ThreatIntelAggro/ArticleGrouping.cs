@@ -26,8 +26,9 @@ public sealed record ArticleGroup(
         .Where(value => DateTimeOffset.TryParse(value, out _)).OrderByDescending(value => DateTimeOffset.Parse(value!)).FirstOrDefault() ?? "";
 }
 
-public sealed class ArticleGroupingService(AppDatabase database)
+public sealed partial class ArticleGroupingService(AppDatabase database)
 {
+    public const int AlgorithmVersion = 3;
     public const string ArticleColumns = "id,title,url,summary,published_utc,first_seen_utc,is_read,feed_title,ai_status,ai_error,analysis_json,source_ledger_json,screenshot_metadata_json,CASE WHEN screenshot_data_url IS NOT NULL THEN '1' ELSE '0' END AS has_screenshot,category,evidence_verified";
 
     public IReadOnlyList<ArticleGroup> Reconcile()
@@ -39,6 +40,12 @@ public sealed class ArticleGroupingService(AppDatabase database)
             var articles = database.Query($"SELECT {ArticleColumns} FROM articles");
             result.AddRange(Build(articles, "duplicates", true));
             result.AddRange(Build(articles, "topics", true));
+            var previousVersion = database.ScalarInt("SELECT algorithm_version FROM article_group_state WHERE id=1");
+            if (previousVersion != AlgorithmVersion)
+            {
+                database.Execute("DELETE FROM article_group_cache_history");
+                database.Execute("INSERT INTO article_group_cache_history(group_key,group_type,fallback_label,reason,signature,members_json,algorithm_version) SELECT group_key,group_type,fallback_label,reason,signature,members_json,? FROM article_group_cache", previousVersion);
+            }
             database.Execute("DELETE FROM article_group_cache");
             foreach (var group in result)
             {
@@ -47,7 +54,7 @@ public sealed class ArticleGroupingService(AppDatabase database)
                 var ids = (previous is null ? [] : JsonSerializer.Deserialize<string[]>(previous) ?? []).Concat(group.Members.Select(x => x.Article["id"]!)).Distinct(StringComparer.Ordinal).ToArray();
                 database.Execute("INSERT INTO article_group_identity(group_key,members_json) VALUES(?,?) ON CONFLICT(group_key) DO UPDATE SET members_json=excluded.members_json", group.Key, JsonSerializer.Serialize(ids));
             }
-            database.Execute("UPDATE article_group_state SET completed_revision=?,algorithm_version=1 WHERE id=1", revision);
+            database.Execute("UPDATE article_group_state SET completed_revision=?,algorithm_version=? WHERE id=1", revision, AlgorithmVersion);
         });
         return result;
     }
@@ -84,7 +91,7 @@ public sealed class ArticleGroupingService(AppDatabase database)
     {
         type = type == "topics" ? "topics" : "duplicates";
         var all = articles.Select(ReadArticle).Where(article => article.Id > 0).ToArray();
-        var candidates = type == "duplicates" ? BuildDuplicateCandidates(all) : BuildTopicCandidates(all);
+        var candidates = type == "duplicates" ? BuildDuplicateCandidates(all) : ResolveTopicReviews(BuildTopicCandidates(all)).Candidates;
         // Title-based keys historically included the smallest member ID. Keep the old identity
         // when a later reconciliation changes that anchor but retains the same group.
         if (type == "duplicates")
@@ -145,14 +152,14 @@ public sealed class ArticleGroupingService(AppDatabase database)
     {
         var clean = CleanLabel(label);
         if (key.Length is < 1 or > 200 || clean.Length is < 2 or > 100) return false;
-        database.Execute("INSERT INTO article_group_overrides(group_key,manual_label,ignored,updated_utc) VALUES(?,?,0,?) ON CONFLICT(group_key) DO UPDATE SET manual_label=excluded.manual_label,updated_utc=excluded.updated_utc", key, clean, DateTimeOffset.UtcNow.ToString("O"));
+        database.Execute("INSERT INTO article_group_overrides(group_key,manual_label,ignored,reviewed,updated_utc) VALUES(?,?,0,1,?) ON CONFLICT(group_key) DO UPDATE SET manual_label=excluded.manual_label,reviewed=1,updated_utc=excluded.updated_utc", key, clean, DateTimeOffset.UtcNow.ToString("O"));
         return true;
     }
 
     public bool SetIgnored(string key, bool ignored)
     {
         if (key.Length is < 1 or > 200) return false;
-        database.Execute("INSERT INTO article_group_overrides(group_key,ignored,updated_utc) VALUES(?,?,?) ON CONFLICT(group_key) DO UPDATE SET ignored=excluded.ignored,updated_utc=excluded.updated_utc", key, ignored ? 1 : 0, DateTimeOffset.UtcNow.ToString("O"));
+        database.Execute("INSERT INTO article_group_overrides(group_key,ignored,reviewed,updated_utc) VALUES(?,?,1,?) ON CONFLICT(group_key) DO UPDATE SET ignored=excluded.ignored,reviewed=1,updated_utc=excluded.updated_utc", key, ignored ? 1 : 0, DateTimeOffset.UtcNow.ToString("O"));
         return true;
     }
 
@@ -200,42 +207,6 @@ public sealed class ArticleGroupingService(AppDatabase database)
         }
     }
 
-    private static List<Candidate> BuildTopicCandidates(Article[] articles)
-    {
-        var result = new List<Candidate>();
-        AddBuckets(articles.SelectMany(article => article.Identifiers.Select(id => (Article: article, Id: id))), row => row.Id.Key,
-            row => row.Article.Id, row => row.Id.Label, row => $"Shared exact {row.Id.Kind} identifier.");
-        AddBuckets(articles.SelectMany(article => article.Campaigns.Select(campaign => (Article: article, Campaign: campaign))),
-            row => "topic:campaign:" + Hash(row.Campaign.Key), row => row.Article.Id, row => row.Campaign.Label, row => "Same campaign name in verified article analysis.");
-
-        var byUrl = articles.Where(article => article.CanonicalUrl.Length > 0).GroupBy(article => article.CanonicalUrl, StringComparer.Ordinal)
-            .ToDictionary(group => group.Key, group => group.Select(article => article.Id).ToArray(), StringComparer.Ordinal);
-        var linkedPairs = new HashSet<(long Left, long Right)>();
-        foreach (var article in articles)
-        foreach (var reference in article.References)
-        {
-            if (!byUrl.TryGetValue(reference, out var targets)) continue;
-            foreach (var targetId in targets)
-            {
-                if (targetId == article.Id) continue;
-                linkedPairs.Add(article.Id < targetId ? (article.Id, targetId) : (targetId, article.Id));
-            }
-        }
-        foreach (var pair in linkedPairs)
-            result.Add(new Candidate($"topic:reference:{pair.Left}:{pair.Right}", "topic", "Cross-referenced reporting", "One collected article explicitly references the other.", [pair.Left, pair.Right]));
-        return result.GroupBy(candidate => candidate.Key, StringComparer.Ordinal).Select(group => group.First()).ToList();
-
-        void AddBuckets<T>(IEnumerable<T> values, Func<T, string> key, Func<T, long> articleId, Func<T, string> label, Func<T, string> reason)
-        {
-            foreach (var group in values.GroupBy(key, StringComparer.Ordinal))
-            {
-                var rows = group.ToArray();
-                var ids = rows.Select(articleId).Where(id => id > 0).Distinct().ToArray();
-                if (ids.Length >= 2) result.Add(new Candidate(group.Key, "topic", label(rows[0]), reason(rows[0]), ids));
-            }
-        }
-    }
-
     private static Article ReadArticle(Dictionary<string, string?> row)
     {
         var id = ParseId(row.GetValueOrDefault("id"));
@@ -244,45 +215,14 @@ public sealed class ArticleGroupingService(AppDatabase database)
         DateTimeOffset? date = DateTimeOffset.TryParse(row.GetValueOrDefault("published_utc") ?? row.GetValueOrDefault("first_seen_utc"), out var parsed) ? parsed : null;
         var canonicalUrl = CanonicalUrl(row.GetValueOrDefault("url"));
         var normalizedTitle = NormalizeText(title);
-        var identifiers = new Dictionary<string, (string Key, string Label, string Kind)>(StringComparer.Ordinal);
-        foreach (Match match in VulnerabilityId.Matches(string.Join(' ', title, summary, row.GetValueOrDefault("url"))))
-        {
-            var value = match.Value.ToUpperInvariant(); identifiers["cve:" + value] = ("topic:cve:" + value, value, "CVE");
-        }
-        foreach (Match match in GhsaId.Matches(string.Join(' ', title, summary, row.GetValueOrDefault("url"))))
-        {
-            var value = match.Value.ToUpperInvariant(); identifiers["ghsa:" + value] = ("topic:ghsa:" + value, value, "GHSA");
-        }
-
-        var campaigns = new Dictionary<string, (string Key, string Label)>(StringComparer.Ordinal);
-        var references = new HashSet<string>(StringComparer.Ordinal);
-        if (row.GetValueOrDefault("evidence_verified") == "1" && row.GetValueOrDefault("ai_status") == "analyzed" && TryParse(row.GetValueOrDefault("analysis_json"), out var analysis))
-        {
-            using (analysis)
-            {
-                var root = analysis.RootElement;
-                if (root.TryGetProperty("vulnerabilities", out var vulns) && vulns.ValueKind == JsonValueKind.Array)
-                    foreach (var item in vulns.EnumerateArray())
-                    {
-                        var name = ReadName(item);
-                        foreach (Match match in VulnerabilityId.Matches(name)) { var value = match.Value.ToUpperInvariant(); identifiers["cve:" + value] = ("topic:cve:" + value, value, "CVE"); }
-                        foreach (Match match in GhsaId.Matches(name)) { var value = match.Value.ToUpperInvariant(); identifiers["ghsa:" + value] = ("topic:ghsa:" + value, value, "GHSA"); }
-                    }
-                if (root.TryGetProperty("campaigns", out var items) && items.ValueKind == JsonValueKind.Array)
-                    foreach (var item in items.EnumerateArray())
-                    {
-                        var name = ReadName(item); var key = NormalizeText(name);
-                        if (key.Length >= 5 && key is not ("unknown" or "unspecified" or "n a")) campaigns[key] = ("topic:campaign:" + Hash(key), name);
-                    }
-                if (root.TryGetProperty("references", out var refs) && refs.ValueKind == JsonValueKind.Array)
-                    foreach (var item in refs.EnumerateArray())
-                        if (item.TryGetProperty("url", out var url) && url.ValueKind == JsonValueKind.String)
-                        {
-                            var key = CanonicalUrl(url.GetString()); if (key.Length > 0) references.Add(key);
-                        }
-            }
-        }
-        return new Article(row, id, title, summary, normalizedTitle, date, canonicalUrl, identifiers.Values.ToArray(), campaigns.Values.ToArray(), references.ToArray());
+        var evidence = ExtractEvidence(row);
+        var identifiers = evidence.Signals.Where(x => x.UsedByCurrentRules && (x.Kind is "CVE" or "GHSA"))
+            .DistinctBy(x => x.Key).Select(x => (x.Key, Label: x.Value, x.Kind)).ToArray();
+        var campaigns = evidence.Signals.Where(x => x.UsedByCurrentRules && x.Kind == "campaign")
+            .GroupBy(x => x.Key, StringComparer.Ordinal).Select(x => x.Last()).Select(x => (x.Key, Label: x.Value)).ToArray();
+        var references = evidence.Signals.Where(x => x.UsedByCurrentRules && x.Kind == "reference")
+            .Select(x => x.Key).Distinct(StringComparer.Ordinal).ToArray();
+        return new Article(row, id, title, summary, normalizedTitle, date, canonicalUrl, identifiers, campaigns, references);
     }
 
     private static string CanonicalUrl(string? value)
@@ -309,8 +249,13 @@ public sealed class ArticleGroupingService(AppDatabase database)
     private static string Hash(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value))).ToLowerInvariant()[..24];
     private static string Signature(IEnumerable<Article> articles) => Hash(string.Join("\n", articles.OrderBy(article => article.Id).Select(article => $"{article.Id}|{article.Title}|{article.Summary}")));
     private static long ParseId(string? value) => long.TryParse(value, out var result) ? result : 0;
-    private static bool TryParse(string? value, out JsonDocument document) { try { document = JsonDocument.Parse(value ?? ""); return true; } catch (JsonException) { document = null!; return false; } }
-    private static string ReadName(JsonElement item) => item.ValueKind == JsonValueKind.String ? item.GetString()?.Trim() ?? "" : item.ValueKind == JsonValueKind.Object && item.TryGetProperty("name", out var name) ? name.GetString()?.Trim() ?? "" : "";
+    private static bool TryParse(string? value, out JsonDocument document) { try { document = JsonDocument.Parse(value ?? ""); if (document.RootElement.ValueKind == JsonValueKind.Object) return true; document.Dispose(); } catch (JsonException) { } document = null!; return false; }
+    private static string VisibleSummary(string? value)
+    {
+        var text = Regex.Replace(value ?? "", @"<(script|style)\b[^>]*>[\s\S]*?</\1\s*>", " ", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        return System.Net.WebUtility.HtmlDecode(Regex.Replace(text, "<[^>]+>", " "));
+    }
+    private static string ReadName(JsonElement item) => item.ValueKind == JsonValueKind.String ? item.GetString()?.Trim() ?? "" : item.ValueKind == JsonValueKind.Object && item.TryGetProperty("name", out var name) && name.ValueKind == JsonValueKind.String ? name.GetString()?.Trim() ?? "" : "";
     private static string CleanLabel(string? value) => Regex.Replace(value ?? "", @"\s+", " ").Trim().Trim('"', '\'', ' ', '.', ':', ';', '-');
 
     private sealed record Candidate(string Key, string Type, string FallbackLabel, string Reason, long[] MemberIds);
@@ -319,7 +264,7 @@ public sealed class ArticleGroupingService(AppDatabase database)
         (string Key, string Label)[] Campaigns, string[] References);
 }
 
-public sealed class ArticleGroupingWorker(AppDatabase database, ArticleGroupingService groups, AiArticleGroupNameGenerator names, ILogger<ArticleGroupingWorker> log) : BackgroundService
+public sealed class ArticleGroupingWorker(AppDatabase database, ArticleGroupingService groups, AiArticleGroupNameGenerator names, ILogger<ArticleGroupingWorker> log, ArticleGroupingAiReviewer? aiReviewer = null) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -328,8 +273,14 @@ public sealed class ArticleGroupingWorker(AppDatabase database, ArticleGroupingS
         {
             try
             {
-                if (database.ScalarInt("SELECT COUNT(*) FROM article_group_state WHERE revision<>completed_revision OR algorithm_version<>1") == 0) continue;
+                if (database.ScalarInt("SELECT COUNT(*) FROM article_group_state WHERE revision<>completed_revision OR algorithm_version<>?", ArticleGroupingService.AlgorithmVersion) == 0) continue;
                 var candidates = groups.Reconcile();
+                if (aiReviewer is not null && ArticleGroupingAiSettings.Read(database).Enabled)
+                {
+                    var rows = database.Query($"SELECT {ArticleGroupingService.ArticleColumns} FROM articles");
+                    var accepted = await aiReviewer.ReviewCandidatesAsync(rows, candidates.Where(x => x.Type == "topic").ToArray(), stoppingToken);
+                    if (accepted > 0) candidates = groups.Reconcile();
+                }
                 foreach (var type in new[] { "duplicate", "topic" })
                 {
                     var remaining = candidates.Where(x => x.Type == type && !x.Ignored && x.ManualLabel is null && x.GeneratedLabel is null).ToList();

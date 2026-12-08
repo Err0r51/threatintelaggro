@@ -15,6 +15,8 @@ public sealed class SettingsModel(AppDatabase database, AiModelSettingsService a
     public bool BriefingFeedActive { get; private set; }
     public bool DiagnosticsVisible { get; private set; }
     public string DefaultCoverageView { get; private set; } = InboxCoverageSettings.DefaultView;
+    public bool GroupingAiReviewEnabled { get; private set; }
+    public int GroupingAiReviewBudget { get; private set; } = ArticleGroupingAiSettings.DefaultBudget;
     public BackupSummary? BackupInfo { get; private set; }
     [TempData] public string? GeneratedBriefingFeedUrl { get; set; }
     [BindProperty] public string FollowKind { get; set; } = "vendor";
@@ -22,6 +24,8 @@ public sealed class SettingsModel(AppDatabase database, AiModelSettingsService a
     [BindProperty] public bool BriefingEnabledInput { get; set; } = true;
     [BindProperty] public bool DiagnosticsVisibleInput { get; set; }
     [BindProperty] public string DefaultCoverageViewInput { get; set; } = InboxCoverageSettings.DefaultView;
+    [BindProperty] public bool GroupingAiReviewEnabledInput { get; set; }
+    [BindProperty] public int GroupingAiReviewBudgetInput { get; set; } = ArticleGroupingAiSettings.DefaultBudget;
     [BindProperty] public string BriefingTimeInput { get; set; } = "06:00";
     [BindProperty] public string? BriefingPromptInput { get; set; } = BriefingService.DefaultPrompt;
     public IReadOnlyList<Dictionary<string, string?>> IocExclusions { get; private set; } = [];
@@ -305,6 +309,21 @@ public sealed class SettingsModel(AppDatabase database, AiModelSettingsService a
         return RedirectToPage();
     }
 
+    public IActionResult OnPostSaveGroupingAiReview()
+    {
+        if (GroupingAiReviewBudgetInput is < ArticleGroupingAiSettings.MinBudget or > ArticleGroupingAiSettings.MaxBudget)
+        {
+            Notice = $"Enter an AI grouping review budget between {ArticleGroupingAiSettings.MinBudget} and {ArticleGroupingAiSettings.MaxBudget} candidates per run.";
+            Load();
+            return Page();
+        }
+        var saved = ArticleGroupingAiSettings.Save(database, GroupingAiReviewEnabledInput, GroupingAiReviewBudgetInput);
+        Notice = saved.Enabled
+            ? $"Optional AI grouping review enabled (up to {saved.Budget} candidates per run)."
+            : "Optional AI grouping review disabled.";
+        return RedirectToPage();
+    }
+
     public IActionResult OnPostSaveIocExpiry()
     {
         var values = new[] { IpExpiryDays, DomainExpiryDays, HashExpiryDays, UrlExpiryDays, EmailExpiryDays, SoftwareIdExpiryDays, FileArtifactExpiryDays, HostArtifactExpiryDays, CertificateExpiryDays, OtherExpiryDays };
@@ -368,6 +387,11 @@ public sealed class SettingsModel(AppDatabase database, AiModelSettingsService a
         DiagnosticsVisibleInput = DiagnosticsVisible;
         DefaultCoverageView = InboxCoverageSettings.ReadDefaultView(database);
         DefaultCoverageViewInput = DefaultCoverageView;
+        var groupingAi = ArticleGroupingAiSettings.Read(database);
+        GroupingAiReviewEnabled = groupingAi.Enabled;
+        GroupingAiReviewEnabledInput = groupingAi.Enabled;
+        GroupingAiReviewBudget = groupingAi.Budget;
+        GroupingAiReviewBudgetInput = groupingAi.Budget;
         BackupInfo = backups?.GetSummary();
         ApiKeyConfigured = aiProviders.IsConfigured(AiProviderIds.OpenAI);
         CurrentAiSettings = aiModelSettings.Read();

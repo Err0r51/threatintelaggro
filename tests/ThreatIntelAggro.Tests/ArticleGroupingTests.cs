@@ -75,7 +75,7 @@ public sealed class ArticleGroupingTests
     }
 
     [Fact]
-    public void Topic_groups_use_exact_identifiers_campaigns_and_collected_article_references()
+    public void Topic_groups_use_exact_identifiers_and_do_not_infer_membership_from_bare_references()
     {
         using var fixture = DatabaseFixture.Create();
         var db = fixture.Database;
@@ -89,7 +89,7 @@ public sealed class ArticleGroupingTests
         var groups = new ArticleGroupingService(db).Build(ReadArticles(db), "topics");
 
         Assert.Contains(groups, group => group.Key == "topic:cve:CVE-2026-76543" && group.Members.Count == 2);
-        Assert.Contains(groups, group => group.Type == "topic" && group.Members.Any(member => member.Article["id"] == id1.ToString()) && group.Members.Any(member => member.Article["id"] == linkedId.ToString()));
+        Assert.DoesNotContain(groups, group => group.Members.Any(member => member.Article["id"] == linkedId.ToString()));
         Assert.DoesNotContain(groups, group => group.Members.Any(member => member.Article["title"] == "Northstar Systems releases product news"));
     }
 
@@ -106,7 +106,7 @@ public sealed class ArticleGroupingTests
         var service = new ArticleGroupingService(db);
         var group = Assert.Single(service.Build(ReadArticles(db), "topics"));
 
-        Assert.Contains("verified article analysis", group.Reason);
+        Assert.Contains("original-article support", group.Reason);
         Assert.True(service.Rename(group.Key, "Blue Lantern reporting"));
         Assert.True(service.ExcludeMember(group.Key, long.Parse(group.Members[0].Article["id"]!)));
         Assert.Equal(2, Assert.Single(service.Build(ReadArticles(db), "topics")).Members.Count);
@@ -237,7 +237,18 @@ public sealed class ArticleGroupingTests
         db.Execute("UPDATE articles SET analysis_json=?,evidence_verified=1,ai_status='analyzed' WHERE id=?", Analysis(campaigns, references), articleId);
     }
 
-    private static string Analysis(string campaigns, string references) => $"{{\"campaigns\":{campaigns},\"vulnerabilities\":[],\"references\":{references}}}";
+    private static string Analysis(string campaigns, string references)
+    {
+        var root = System.Text.Json.Nodes.JsonNode.Parse($"{{\"campaigns\":{campaigns},\"vulnerabilities\":[],\"references\":{references}}}")!;
+        foreach (var campaign in root["campaigns"]!.AsArray())
+        {
+            campaign!["basis"] = "source_reported";
+            campaign["confidence"] = "high";
+            campaign["evidence"] = System.Text.Json.Nodes.JsonNode.Parse("[{\"source_id\":\"src_article\"}]");
+        }
+        foreach (var reference in root["references"]!.AsArray()) reference!["inspection_status"] = "fetched";
+        return root.ToJsonString();
+    }
     private static IReadOnlyList<Dictionary<string, string?>> ReadArticles(AppDatabase db) => db.Query("SELECT id,title,url,summary,published_utc,first_seen_utc,is_read,feed_title,ai_status,analysis_json,evidence_verified FROM articles ORDER BY id");
 
     private sealed class NamingResponseHandler : HttpMessageHandler

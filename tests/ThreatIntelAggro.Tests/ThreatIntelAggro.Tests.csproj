@@ -20,5 +20,7 @@
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="../../src/ThreatIntelAggro/ThreatIntelAggro.csproj" />
+    <None Remove="Fixtures/GroupingExportSample.json" />
+    <EmbeddedResource Include="Fixtures/GroupingExportSample.json" />
   </ItemGroup>
 </Project>

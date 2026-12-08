@@ -32,6 +32,7 @@ All data submitted for analysis is processed by AI and sent to OpenAI. This incl
 - [Setup and configuration](docs/SETUP.md)
 - [Using the application and IOC API](docs/USAGE.md)
 - [Backups and restore](docs/BACKUPS.md)
+- [Offline grouping diagnostics](docs/GROUPING_DIAGNOSTICS.md)
 - [Data contracts](docs/DATA_CONTRACTS.md)
 - [Releasing](docs/RELEASING.md)
 

@@ -6,6 +6,7 @@ namespace ThreatIntelAggro;
 public sealed class AppDatabase : IDisposable
 {
     private readonly string _path;
+    private readonly bool _readOnly;
     private readonly object _gate = new();
     public long IocVersion => long.Parse(Query("SELECT revision FROM ioc_count_state WHERE id=1").Single()["revision"]!, System.Globalization.CultureInfo.InvariantCulture);
 
@@ -16,6 +17,14 @@ public sealed class AppDatabase : IDisposable
         Directory.CreateDirectory(directory);
         _path = Path.Combine(directory, "aggro.db");
     }
+
+    private AppDatabase(string path)
+    {
+        _path = Path.GetFullPath(path);
+        _readOnly = true;
+    }
+
+    public static AppDatabase OpenReadOnly(string path) => new(path);
 
     public void Initialize()
     {
@@ -74,7 +83,7 @@ public sealed class AppDatabase : IDisposable
                 CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY,value TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS article_group_overrides (
                     group_key TEXT PRIMARY KEY, generated_label TEXT, generated_signature TEXT,
-                    manual_label TEXT, ignored INTEGER NOT NULL DEFAULT 0, updated_utc TEXT NOT NULL
+                    manual_label TEXT, ignored INTEGER NOT NULL DEFAULT 0, reviewed INTEGER NOT NULL DEFAULT 0, updated_utc TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS article_group_exclusions (
                     group_key TEXT NOT NULL, article_id INTEGER NOT NULL REFERENCES articles(id) ON DELETE CASCADE,
@@ -84,6 +93,21 @@ public sealed class AppDatabase : IDisposable
                 INSERT OR IGNORE INTO article_group_state(id,revision,completed_revision) VALUES(1,1,0);
                 CREATE TABLE IF NOT EXISTS article_group_cache (group_key TEXT PRIMARY KEY, group_type TEXT NOT NULL, fallback_label TEXT NOT NULL, reason TEXT NOT NULL, signature TEXT NOT NULL, members_json TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS article_group_identity (group_key TEXT PRIMARY KEY, members_json TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS article_group_cache_history (group_key TEXT PRIMARY KEY,group_type TEXT NOT NULL,fallback_label TEXT NOT NULL,reason TEXT NOT NULL,signature TEXT NOT NULL,members_json TEXT NOT NULL,algorithm_version INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS article_group_ai_reviews (
+                    cache_key TEXT PRIMARY KEY,
+                    left_article_id INTEGER NOT NULL REFERENCES articles(id) ON DELETE CASCADE,
+                    right_article_id INTEGER NOT NULL REFERENCES articles(id) ON DELETE CASCADE,
+                    anchor_key TEXT NOT NULL,
+                    model TEXT NOT NULL,
+                    prompt_version TEXT NOT NULL,
+                    relationship TEXT NOT NULL,
+                    anchor_label TEXT NOT NULL,
+                    reason TEXT NOT NULL,
+                    citations_json TEXT NOT NULL,
+                    accepted INTEGER NOT NULL DEFAULT 0,
+                    updated_utc TEXT NOT NULL
+                );
                 CREATE TRIGGER IF NOT EXISTS group_article_insert AFTER INSERT ON articles BEGIN UPDATE article_group_state SET revision=revision+1 WHERE id=1; END;
                 CREATE TRIGGER IF NOT EXISTS group_article_delete AFTER DELETE ON articles BEGIN UPDATE article_group_state SET revision=revision+1 WHERE id=1; END;
                 CREATE TRIGGER IF NOT EXISTS group_article_update AFTER UPDATE OF title,url,summary,published_utc,first_seen_utc,analysis_json,evidence_verified,ai_status ON articles BEGIN UPDATE article_group_state SET revision=revision+1 WHERE id=1; END;
@@ -106,6 +130,7 @@ public sealed class AppDatabase : IDisposable
             // Upgrade databases created by earlier local builds.
             foreach (var migration in new[] {
                 "ALTER TABLE article_group_state ADD COLUMN algorithm_version INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE article_group_overrides ADD COLUMN reviewed INTEGER NOT NULL DEFAULT 0",
                 "ALTER TABLE feeds ADD COLUMN ioc_auto_approve INTEGER NOT NULL DEFAULT 0",
                 "ALTER TABLE feeds ADD COLUMN source_type TEXT NOT NULL DEFAULT 'rss'",
                 "ALTER TABLE feeds ADD COLUMN fetch_route TEXT NOT NULL DEFAULT 'default'",
@@ -121,6 +146,16 @@ public sealed class AppDatabase : IDisposable
                 "ALTER TABLE articles ADD COLUMN screenshot_data_url TEXT",
                 "ALTER TABLE articles ADD COLUMN screenshot_metadata_json TEXT"
             }) { try { Exec(migration); } catch (InvalidOperationException e) when (e.Message.Contains("duplicate column", StringComparison.OrdinalIgnoreCase)) { } }
+            Exec("""
+                CREATE TRIGGER IF NOT EXISTS group_override_insert AFTER INSERT ON article_group_overrides
+                    WHEN NEW.reviewed=1 OR NEW.manual_label IS NOT NULL OR NEW.ignored=1
+                    BEGIN UPDATE article_group_state SET revision=revision+1 WHERE id=1; END;
+                CREATE TRIGGER IF NOT EXISTS group_override_update AFTER UPDATE OF manual_label,ignored,reviewed ON article_group_overrides
+                    BEGIN UPDATE article_group_state SET revision=revision+1 WHERE id=1; END;
+                CREATE TRIGGER IF NOT EXISTS group_override_delete AFTER DELETE ON article_group_overrides
+                    WHEN OLD.reviewed=1 OR OLD.manual_label IS NOT NULL OR OLD.ignored=1
+                    BEGIN UPDATE article_group_state SET revision=revision+1 WHERE id=1; END;
+                """);
             foreach (var migration in new[] {
                 "ALTER TABLE briefings ADD COLUMN detections_snapshot_json TEXT",
                 "ALTER TABLE briefings ADD COLUMN iocs_snapshot_json TEXT"
@@ -339,7 +374,7 @@ public sealed class AppDatabase : IDisposable
     private void EnsureOpen()
     {
         if (_handle != IntPtr.Zero) return;
-        var status = Native.sqlite3_open(_path, out _handle);
+        var status = Native.sqlite3_open_v2(_path, out _handle, _readOnly ? 1 : 6, IntPtr.Zero);
         if (status != 0) throw Error(status);
     }
 

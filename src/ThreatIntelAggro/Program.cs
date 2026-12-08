@@ -8,6 +8,12 @@ using Microsoft.AspNetCore.RateLimiting;
 const string IocRateLimit = "ioc-api";
 const string RssRateLimit = "briefing-rss";
 
+if (args.Length > 0 && args[0] == "--grouping-diagnostics")
+{
+    Environment.ExitCode = ArticleGroupingDiagnosticCommand.Run(args[1..], Console.Out, Console.Error);
+    return;
+}
+
 if (args.Length > 0 && args[0] == "--restore-backup")
 {
     if (args.Length != 3) { Console.Error.WriteLine("Usage: --restore-backup <backup-directory> <new-destination-directory>"); Environment.ExitCode = 2; return; }
@@ -50,6 +56,7 @@ builder.Services.AddHttpClient(AiProviderRegistry.OpenAIHttpClientName, client =
 builder.Services.AddSingleton<AiProviderRegistry>();
 builder.Services.AddSingleton<AiStageRunner>();
 builder.Services.AddSingleton<AiArticleGroupNameGenerator>();
+builder.Services.AddSingleton<ArticleGroupingAiReviewer>();
 builder.Services.AddHostedService<ArticleGroupingWorker>();
 builder.Services.AddSingleton<IBriefingWriter, AiBriefingWriter>();
 builder.Services.AddScoped<BriefingService>();

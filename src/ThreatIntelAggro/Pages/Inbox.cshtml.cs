@@ -5,7 +5,7 @@ using System.Text.Json;
 
 namespace ThreatIntelAggro.Pages;
 
-public sealed record InboxArticleGroup(ArticleGroup Group, IReadOnlyList<Dictionary<string, string?>> MatchingMembers);
+public sealed record InboxArticleGroup(ArticleGroup Group, IReadOnlyList<Dictionary<string, string?>> MatchingMembers, int TotalMatchingCount = 0);
 
 [RequestSizeLimit(12_000_000)]
 [RequestFormLimits(MultipartBodyLengthLimit = 12_000_000)]
@@ -13,6 +13,8 @@ public class InboxModel(AppDatabase database, AnalysisService analyzer, ArticleG
 {
     public IReadOnlyList<Dictionary<string, string?>> Articles { get; private set; } = [];
     public IReadOnlyList<InboxArticleGroup> ArticleGroups { get; private set; } = [];
+    public IReadOnlyDictionary<string, IReadOnlyList<RelatedTopicLink>> RelatedTopicsByArticleId { get; private set; } = new Dictionary<string, IReadOnlyList<RelatedTopicLink>>();
+    public ArticleGroup? FocusedGroup { get; private set; }
     public int ResultCount => Articles.Count + ArticleGroups.Count;
     public int UnreadCount { get; private set; }
     public int FeedCount { get; private set; }
@@ -26,7 +28,7 @@ public class InboxModel(AppDatabase database, AnalysisService analyzer, ArticleG
     public string[] ThreatActors { get; private set; } = [];
     public string[] CategoryOptions => ArticleCategories.PriorityOrder;
     public int ActiveFilterCount => new[] { Industry, Vendor, Product, Mitre, ThreatActor, Category }.Count(x => !string.IsNullOrWhiteSpace(x)) + (FollowedOnly ? 1 : 0);
-    public bool HasActiveFilters => ActiveFilterCount > 0 || !string.IsNullOrWhiteSpace(Search) || State != "unread";
+    public bool HasActiveFilters => ActiveFilterCount > 0 || !string.IsNullOrWhiteSpace(Search) || State != "unread" || !string.IsNullOrWhiteSpace(GroupKey);
     public bool DiagnosticsVisible { get; private set; }
     public bool IsTruncated => ResultCount >= 100;
     private IReadOnlyDictionary<long, int>? _detectionCounts;
@@ -47,6 +49,7 @@ public class InboxModel(AppDatabase database, AnalysisService analyzer, ArticleG
     [BindProperty(SupportsGet = true)] public string? Category { get; set; }
     [BindProperty(SupportsGet = true)] public string Sort { get; set; } = "recent";
     [BindProperty(SupportsGet = true)] public string GroupView { get; set; } = "";
+    [BindProperty(SupportsGet = true)] public string? GroupKey { get; set; }
     [BindProperty(SupportsGet = true)] public bool ShowIgnoredGroups { get; set; }
     [BindProperty] public string AdHocUrl { get; set; } = "";
     [BindProperty] public IFormFile? AdHocImage { get; set; }
@@ -103,29 +106,42 @@ public class InboxModel(AppDatabase database, AnalysisService analyzer, ArticleG
         var matching = articles.Where(MatchesMappings).Where(article => !FollowedOnly || MatchesFollowed(article, follows)).ToArray();
         if (flat)
         {
+            GroupKey = null;
             Articles = matching.Take(100).ToArray();
             return;
         }
 
         var groupingArticles = database.Query($"{select} ORDER BY {ordering}");
         var candidates = grouping!.ReadStored(groupingArticles, GroupView, ShowIgnoredGroups);
-        var matchingById = matching.Where(article => long.TryParse(article.GetValueOrDefault("id"), out _))
-            .ToDictionary(article => article["id"]!, article => article, StringComparer.Ordinal);
-        var claimedArticleIds = new HashSet<string>(StringComparer.Ordinal);
-        var displays = new List<InboxArticleGroup>();
-        foreach (var group in candidates.OrderByDescending(item => item.Members.Count).ThenBy(item => item.Key, StringComparer.Ordinal))
-        {
-            var groupMembers = group.Members.Select(member => member.Article.GetValueOrDefault("id"))
-                .Where(id => id is not null && matchingById.ContainsKey(id) && !claimedArticleIds.Contains(id))
-                .Select(id => matchingById[id!]).ToArray();
-            if (groupMembers.Length == 0) continue;
-            displays.Add(new InboxArticleGroup(group, groupMembers));
-            foreach (var member in groupMembers) claimedArticleIds.Add(member["id"]!);
-            if (displays.Count == 100) break;
-        }
-        ArticleGroups = displays;
-        Articles = matching.Where(article => !claimedArticleIds.Contains(article["id"] ?? "")).Take(Math.Max(0, 100 - displays.Count)).ToArray();
+        var presentation = ArticleGroupingPresentation.BuildInboxDisplay(candidates, matching, GroupKey);
+        FocusedGroup = presentation.FocusedGroup;
+        if (FocusedGroup is null) GroupKey = null;
+        ArticleGroups = presentation.Groups
+            .Select(display => new InboxArticleGroup(display.Group, display.DisplayedMembers, display.TotalMatchingCount))
+            .ToArray();
+        Articles = presentation.UngroupedArticles;
+        RelatedTopicsByArticleId = presentation.RelatedTopicsByArticleId;
     }
+
+    public string GroupAnchorId(string key) => ArticleGroupingPresentation.AnchorId(key);
+
+    public string FocusGroupUrl(string? groupKey) => Url.Page("/Inbox", new
+    {
+        state = State,
+        search = Search,
+        industry = Industry,
+        vendor = Vendor,
+        product = Product,
+        mitre = Mitre,
+        threatActor = ThreatActor,
+        followedOnly = FollowedOnly ? true : (bool?)null,
+        filtersOpen = FiltersOpen ? true : (bool?)null,
+        category = Category,
+        sort = Sort == "priority" ? "priority" : null,
+        groupView = GroupView,
+        showIgnoredGroups = ShowIgnoredGroups ? true : (bool?)null,
+        groupKey = string.IsNullOrWhiteSpace(groupKey) ? null : groupKey
+    }) ?? "/Inbox";
 
     public string DisplaySummary(string? summary)
     {
@@ -208,13 +224,13 @@ public class InboxModel(AppDatabase database, AnalysisService analyzer, ArticleG
         catch (FormatException) { return NotFound(); }
     }
 
-    public IActionResult OnPostCategory(long id, string? selectedCategory, string? returnState, string? search, string? industry, string? vendor, string? mitre, string? threatActor, bool filtersOpen, string? categoryFilter, string? sort, bool followedOnly = false, string? groupView = "articles", bool showIgnoredGroups = false)
+    public IActionResult OnPostCategory(long id, string? selectedCategory, string? returnState, string? search, string? industry, string? vendor, string? mitre, string? threatActor, bool filtersOpen, string? categoryFilter, string? sort, bool followedOnly = false, string? groupView = "articles", bool showIgnoredGroups = false, string? groupKey = null)
     {
         if (IsAsyncAction && !ArticleCategories.IsValid(selectedCategory)) return BadRequest("Invalid article category.");
         if (ArticleCategories.IsValid(selectedCategory))
             database.Execute("UPDATE articles SET category=?,category_manual=1 WHERE id=?", ArticleCategories.Normalize(selectedCategory), id);
         if (IsAsyncAction) return new JsonResult(new { success = true });
-        return RedirectToPage(new { state = returnState ?? "unread", search, industry, vendor, product = Product, mitre, threatActor, filtersOpen, category = categoryFilter, sort = sort == "priority" ? "priority" : "recent", followedOnly, groupView, showIgnoredGroups });
+        return RedirectToPage(new { state = returnState ?? "unread", search, industry, vendor, product = Product, mitre, threatActor, filtersOpen, category = categoryFilter, sort = sort == "priority" ? "priority" : "recent", followedOnly, groupView, showIgnoredGroups, groupKey });
     }
 
     private bool MatchesMappings(Dictionary<string, string?> article)
@@ -231,35 +247,35 @@ public class InboxModel(AppDatabase database, AnalysisService analyzer, ArticleG
         catch (System.Text.Json.JsonException) { return false; }
     }
 
-    public IActionResult OnPostRead(long id, string? returnState, string? search, string? industry, string? vendor, string? mitre, string? threatActor, bool filtersOpen, string? category, string? sort, bool followedOnly = false, string? groupView = "articles", bool showIgnoredGroups = false)
+    public IActionResult OnPostRead(long id, string? returnState, string? search, string? industry, string? vendor, string? mitre, string? threatActor, bool filtersOpen, string? category, string? sort, bool followedOnly = false, string? groupView = "articles", bool showIgnoredGroups = false, string? groupKey = null)
     {
         database.SetArticleReadState(id, true);
         if (IsAsyncAction) return new JsonResult(new { success = true });
-        return RedirectToPage(new { state = returnState ?? "unread", search, industry, vendor, product = Product, mitre, threatActor, filtersOpen, category, sort, followedOnly, groupView, showIgnoredGroups });
+        return RedirectToPage(new { state = returnState ?? "unread", search, industry, vendor, product = Product, mitre, threatActor, filtersOpen, category, sort, followedOnly, groupView, showIgnoredGroups, groupKey });
     }
 
-    public IActionResult OnPostUnread(long id, string? returnState, string? search, string? industry, string? vendor, string? mitre, string? threatActor, bool filtersOpen, string? category, string? sort, bool followedOnly = false, string? groupView = "articles", bool showIgnoredGroups = false)
+    public IActionResult OnPostUnread(long id, string? returnState, string? search, string? industry, string? vendor, string? mitre, string? threatActor, bool filtersOpen, string? category, string? sort, bool followedOnly = false, string? groupView = "articles", bool showIgnoredGroups = false, string? groupKey = null)
     {
         database.SetArticleReadState(id, false);
         if (IsAsyncAction) return new JsonResult(new { success = true });
-        return RedirectToPage(new { state = returnState ?? "unread", search, industry, vendor, product = Product, mitre, threatActor, filtersOpen, category, sort, followedOnly, groupView, showIgnoredGroups });
+        return RedirectToPage(new { state = returnState ?? "unread", search, industry, vendor, product = Product, mitre, threatActor, filtersOpen, category, sort, followedOnly, groupView, showIgnoredGroups, groupKey });
     }
 
-    public IActionResult OnPostAnalyze(long id, string? returnState, string? search, string? industry, string? vendor, string? mitre, string? threatActor, bool filtersOpen, string? category, string? sort, bool followedOnly = false, string? groupView = "articles", bool showIgnoredGroups = false)
+    public IActionResult OnPostAnalyze(long id, string? returnState, string? search, string? industry, string? vendor, string? mitre, string? threatActor, bool filtersOpen, string? category, string? sort, bool followedOnly = false, string? groupView = "articles", bool showIgnoredGroups = false, string? groupKey = null)
     {
         analyzer.QueueAnalysis(id);
         if (IsAsyncAction) return new JsonResult(new { success = true });
-        return RedirectToPage(new { state = returnState ?? "unread", search, industry, vendor, product = Product, mitre, threatActor, filtersOpen, category, sort, followedOnly, groupView, showIgnoredGroups });
+        return RedirectToPage(new { state = returnState ?? "unread", search, industry, vendor, product = Product, mitre, threatActor, filtersOpen, category, sort, followedOnly, groupView, showIgnoredGroups, groupKey });
     }
 
-    public IActionResult OnPostReanalyze(long id, string? returnState, string? search, string? industry, string? vendor, string? mitre, string? threatActor, bool filtersOpen, string? category, string? sort, bool followedOnly = false, string? groupView = "articles", bool showIgnoredGroups = false)
+    public IActionResult OnPostReanalyze(long id, string? returnState, string? search, string? industry, string? vendor, string? mitre, string? threatActor, bool filtersOpen, string? category, string? sort, bool followedOnly = false, string? groupView = "articles", bool showIgnoredGroups = false, string? groupKey = null)
     {
         analyzer.QueueReanalysis(id);
         if (IsAsyncAction) return new JsonResult(new { success = true });
-        return RedirectToPage(new { state = returnState ?? "unread", search, industry, vendor, product = Product, mitre, threatActor, filtersOpen, category, sort, followedOnly, groupView, showIgnoredGroups });
+        return RedirectToPage(new { state = returnState ?? "unread", search, industry, vendor, product = Product, mitre, threatActor, filtersOpen, category, sort, followedOnly, groupView, showIgnoredGroups, groupKey });
     }
 
-    public IActionResult OnPostBulk(string? operation, string? returnState, string? search, string? industry, string? vendor, string? mitre, string? threatActor, bool filtersOpen, string? category, string? sort, bool followedOnly = false, string? groupView = "articles", bool showIgnoredGroups = false)
+    public IActionResult OnPostBulk(string? operation, string? returnState, string? search, string? industry, string? vendor, string? mitre, string? threatActor, bool filtersOpen, string? category, string? sort, bool followedOnly = false, string? groupView = "articles", bool showIgnoredGroups = false, string? groupKey = null)
     {
         var ids = SelectedIds.Distinct().Where(id => id > 0).Take(operation is "read" or "unread" ? int.MaxValue : 100).ToArray();
         var changed = 0;
@@ -292,7 +308,7 @@ public class InboxModel(AppDatabase database, AnalysisService analyzer, ArticleG
         };
         if (IsAsyncAction) return new JsonResult(new { success = true, message });
         Notice = message;
-        return RedirectToPage(new { state = returnState ?? "unread", search, industry, vendor, product = Product, mitre, threatActor, filtersOpen, category, sort = sort == "priority" ? "priority" : "recent", followedOnly, groupView, showIgnoredGroups });
+        return RedirectToPage(new { state = returnState ?? "unread", search, industry, vendor, product = Product, mitre, threatActor, filtersOpen, category, sort = sort == "priority" ? "priority" : "recent", followedOnly, groupView, showIgnoredGroups, groupKey });
     }
 
     public IActionResult OnPostRenameGroup(string? groupKey, string? label, string? returnUrl)
