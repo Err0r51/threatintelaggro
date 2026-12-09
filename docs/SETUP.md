@@ -45,7 +45,7 @@ docker compose -f compose.yaml -f compose.dev.yaml up --build
 
 ## AI settings
 
-Choose the default provider, model and reasoning effort in Settings. Per-stage overrides cover research, article analysis, detection generation, KQL repair and article group naming. Each override stores its provider and model as a pair. A blank override inherits the default pair, so changing the default provider never pairs one provider's model ID with another provider. Effort inherits separately. A model saved without a provider is stored with the default provider.
+Choose the default provider, model and reasoning effort in Settings. Per-stage overrides cover research, article analysis, detection generation, KQL repair and article group naming. Each override stores its provider and model as a pair. A blank override inherits the default pair, so changing the default provider never pairs one provider's model ID with another provider. Effort inherits separately, except for group naming, which uses `low` unless its own effort is set, because it runs under a fixed 700-token cap. A model saved without a provider is stored with the default provider.
 
 Each analysis keeps the providers, models and efforts it started with across retries. A reanalysis uses the current settings. When an analysis's saved provider is no longer configured, the article fails before any request, and the next retry uses the current settings.
 
@@ -54,8 +54,8 @@ Credentials and endpoints come from deployment configuration only. Settings show
 | Setting | Purpose |
 | --- | --- |
 | `AI__Providers__OpenAI__ApiKey` | OpenAI credential. `OpenAI__ApiKey` and `OPENAI_API_KEY` are still read as fallbacks |
-| `AI__Providers__OpenAI__MaxOutputTokens` | OpenAI output cap, 1,000–64,000 tokens. Falls back to `OpenAI__MaxOutputTokens`, then 32,000. Without a configured cap, a stage that hits the limit is retried once at 64,000 |
-| `KqlValidator__Enabled` | `false` stops sending generated KQL to the validator; detections then show validation as unavailable. Default `true` |
+| `AI__Providers__OpenAI__MaxOutputTokens` | OpenAI output cap, 1,000–64,000 tokens. Falls back to `OpenAI__MaxOutputTokens`, then 32,000. Without a configured cap, an analysis stage that hits the limit is retried once at 64,000. Briefing and group naming keep their own fixed caps |
+| `KqlValidator__Enabled` | `false` stops sending generated KQL to the validator and hides the Settings probe; detections then show validation as unavailable. Default `true` |
 | `KqlValidator__Endpoint` | Validator endpoint, default `https://mcp.xdrinternals.com/mcp` |
 
 OpenAI requests use the Responses API with `store: false`. Analysis stages run in background mode, which keeps a response on OpenAI briefly so it can be polled; an analysis resumes polling the same response after a restart. KQL assistance and validation use the validator endpoint unless it is switched off. Provider errors and validation results appear in the application; they name the provider, not its endpoint.

@@ -168,17 +168,44 @@ public sealed class AiStageRunnerTests
     }
 
     [Fact]
-    public async Task A_cancelled_response_keeps_the_existing_error_text()
+    public async Task A_cancelled_response_fails_with_a_message_naming_the_provider_and_stage()
     {
         using var fixture = Fixture.Create();
         var handler = new CapturingHandler(_ => Json(Response("cancelled")));
 
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => AiTestWiring.Runner(handler, fixture.Database, Config()).RunAsync(StageRequest(), CancellationToken.None));
 
-        const string expected = "OpenAI background response ended with status 'cancelled'.";
+        var expected = $"OpenAI ended stage '{Stage}' with status 'cancelled'.";
         Assert.Equal(expected, error.Message);
         Assert.Equal(expected, fixture.Row()["error"]);
         Assert.Equal("failed", fixture.Row()["status"]);
+    }
+
+    [Fact]
+    public async Task An_unstored_stage_that_reaches_its_fixed_output_cap_says_so_instead_of_reporting_a_bare_status()
+    {
+        // Briefing, group naming and the grouping review run unstored, under their own fixed caps
+        using var fixture = Fixture.Create();
+        var handler = new CapturingHandler(_ => Json(Response("incomplete", incompleteReason: "max_output_tokens")));
+        var request = StageRequest() with { Persistence = null, MaxOutputTokens = 700 };
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => AiTestWiring.Runner(handler, fixture.Database, Config()).RunAsync(request, CancellationToken.None));
+
+        Assert.Single(handler.Requests);
+        Assert.Equal("OpenAI ended this stage before returning complete output because it reached its output cap. This stage's cap is fixed at 700 tokens; lower the reasoning effort, then retry.", error.Message);
+    }
+
+    [Fact]
+    public async Task A_stored_stage_still_at_its_output_cap_after_the_retry_names_the_cap_setting_and_its_limit()
+    {
+        using var fixture = Fixture.Create();
+        var handler = new CapturingHandler(_ => Json(Response("incomplete", incompleteReason: "max_output_tokens")));
+
+        var error = await Assert.ThrowsAnyAsync<InvalidOperationException>(() => AiTestWiring.Runner(handler, fixture.Database, Config()).RunAsync(StageRequest(), CancellationToken.None));
+
+        Assert.Equal(2, handler.Requests.Count);
+        Assert.Equal("OpenAI ended this stage before returning complete output because it reached its output cap. Raise AI:Providers:OpenAI:MaxOutputTokens (up to 64,000) or lower the reasoning effort, then retry.", error.Message);
+        Assert.Equal(error.Message, fixture.Row()["error"]);
     }
 
     [Fact]

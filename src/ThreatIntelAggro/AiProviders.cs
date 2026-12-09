@@ -71,16 +71,23 @@ public sealed class AiProviderRegistry(IConfiguration configuration, IHttpClient
         _ => ""
     };
 
+    /// <summary>The highest output cap the app accepts for a provider.</summary>
+    public static int MaxOutputTokensLimit(string provider) => provider switch
+    {
+        AiProviderIds.OpenAI => 64000,
+        _ => 0
+    };
+
     /// <summary>The configured output cap for a provider, or null when none is configured.</summary>
     public int? ConfiguredMaxOutputTokens(string provider)
     {
-        var (keys, max) = provider switch
+        var keys = provider switch
         {
-            AiProviderIds.OpenAI => (new[] { configuration["AI:Providers:OpenAI:MaxOutputTokens"], configuration["OpenAI:MaxOutputTokens"] }, 64000),
-            _ => (Array.Empty<string?>(), 0)
+            AiProviderIds.OpenAI => new[] { configuration["AI:Providers:OpenAI:MaxOutputTokens"], configuration["OpenAI:MaxOutputTokens"] },
+            _ => Array.Empty<string?>()
         };
         foreach (var value in keys)
-            if (!string.IsNullOrWhiteSpace(value) && int.TryParse(value, out var cap)) return Math.Clamp(cap, 1000, max);
+            if (!string.IsNullOrWhiteSpace(value) && int.TryParse(value, out var cap)) return Math.Clamp(cap, 1000, MaxOutputTokensLimit(provider));
         return null;
     }
 
@@ -248,9 +255,9 @@ public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, 
         var client = providers.GetChatClient(request.Provider);
         var cap = request.MaxOutputTokens ?? providers.ConfiguredMaxOutputTokens(request.Provider) ?? DefaultMaxOutputTokens;
         var (response, rawBody) = await SendAsync(request, token => client.GetResponseAsync(Messages(request), Options(request, cap, background: false), token), ct);
-        var state = ResponseState.From(response, null);
+        var state = ResponseState.From(response, rawBody);
         if (state.Status is "failed" or "cancelled" or "incomplete")
-            throw new InvalidOperationException(state.ErrorJson ?? $"AI provider '{request.Provider}' ended stage '{request.StageKey}' with status '{state.Status}'.");
+            throw new InvalidOperationException(FailureMessage(response, state, request));
         var text = response.Text;
         if (string.IsNullOrWhiteSpace(text))
             throw new AiProviderException($"AI provider '{request.Provider}' returned no output for stage '{request.StageKey}'.", null, string.IsNullOrEmpty(rawBody) ? null : rawBody);
@@ -311,14 +318,14 @@ public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, 
         var background = providers.Capabilities(request.Provider).Background;
         var (submitted, submittedBody) = await SendAsync(request, token => client.GetResponseAsync(Messages(request), Options(request, cap, background), token), ct);
         var state = ResponseState.From(submitted, submittedBody);
-        if (string.IsNullOrWhiteSpace(submitted.ResponseId)) throw new InvalidOperationException("OpenAI accepted no background response ID; retry the analysis.");
+        if (string.IsNullOrWhiteSpace(submitted.ResponseId)) throw new InvalidOperationException(NoResponseIdMessage(request.Provider));
         var handle = submitted.ContinuationToken is { } token ? Convert.ToBase64String(token.ToBytes().Span) : null;
         db.Execute("UPDATE analysis_responses SET response_id=?,status=?,actual_model=?,resume_handle=?,updated_utc=? WHERE article_id=? AND stage_key=?", submitted.ResponseId, state.Status, submitted.ModelId, handle, Now(), articleId, stageKey);
         try
         {
             if (state.Status is "queued" or "in_progress")
             {
-                if (handle is null) throw new InvalidOperationException("OpenAI accepted no background response ID; retry the analysis.");
+                if (handle is null) throw new InvalidOperationException(NoResponseIdMessage(request.Provider));
                 var result = await PollAsync(request, ContinuationPoll(client, handle), ct);
                 return result ?? await RunPersistedAsync(request, maxOutputTokensOverride, ct);
             }
@@ -358,7 +365,7 @@ public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, 
             try { (polled, polledBody) = await SendAsync(request, poll, ct); }
             catch (AiProviderException ex) when (ex.StatusCode == HttpStatusCode.NotFound)
             {
-                db.Execute("UPDATE analysis_responses SET response_id=NULL,resume_handle=NULL,status='failed',error=?,updated_utc=? WHERE article_id=? AND stage_key=?", "The saved OpenAI background response expired before completion; a fresh response will be submitted.", Now(), articleId, stageKey);
+                db.Execute("UPDATE analysis_responses SET response_id=NULL,resume_handle=NULL,status='failed',error=?,updated_utc=? WHERE article_id=? AND stage_key=?", $"The saved {AiProviderIds.DisplayName(request.Provider)} background response expired before completion; a fresh response will be submitted.", Now(), articleId, stageKey);
                 return null;
             }
             catch (AiProviderException ex) when (IsTransient(ex))
@@ -389,28 +396,37 @@ public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, 
             return new AiStageResult(result, citations, response.ModelId, input, output);
         }
         var reachedOutputLimit = response.FinishReason == ChatFinishReason.Length;
-        var fallback = EndedMessage(request.Provider, state.Status);
-        var error = state.ErrorJson ?? (reachedOutputLimit
-            ? OutputLimitMessage(request.Provider)
-            : state.IncompleteDetailsJson ?? fallback);
-        error = Clean(error, 700, fallback);
+        var error = FailureMessage(response, state, request);
         db.Execute("UPDATE analysis_responses SET status='failed',error=?,updated_utc=? WHERE article_id=? AND stage_key=?", error, Now(), articleId, stageKey);
         if (reachedOutputLimit) throw new MaxOutputTokensException(error);
         throw new InvalidOperationException(error);
     }
 
-    // OpenAI keeps the wording it had as the only provider. Other providers are named in the same messages.
-    private static string NoOutputMessage(string provider) => provider == AiProviderIds.OpenAI
-        ? "OpenAI marked the background response complete but returned no structured output (possibly a refusal or incomplete response)."
-        : $"{AiProviderIds.DisplayName(provider)} returned no output for this stage (possibly a refusal or incomplete response).";
+    // Every message names the stage's provider; none carries the provider's endpoint or raw exception text.
+    // Stored and unstored stages share the same wording for the same outcome.
+    private static string FailureMessage(ChatResponse response, ResponseState state, AiStageRequest request)
+    {
+        var fallback = $"{AiProviderIds.DisplayName(request.Provider)} ended stage '{request.StageKey}' with status '{state.Status}'.";
+        var error = state.ErrorJson ?? (response.FinishReason == ChatFinishReason.Length
+            ? OutputLimitMessage(request.Provider, request.MaxOutputTokens)
+            : state.IncompleteDetailsJson ?? fallback);
+        return Clean(error, 700, fallback);
+    }
 
-    private static string EndedMessage(string provider, string status) => provider == AiProviderIds.OpenAI
-        ? $"OpenAI background response ended with status '{status}'."
-        : $"{AiProviderIds.DisplayName(provider)} ended this stage with status '{status}'.";
+    private static string NoOutputMessage(string provider) =>
+        $"{AiProviderIds.DisplayName(provider)} marked the response complete but returned no output (possibly a refusal or incomplete response).";
 
-    private static string OutputLimitMessage(string provider) => provider == AiProviderIds.OpenAI
-        ? "OpenAI ended this stage before returning complete structured output because it reached max_output_tokens. Raise OpenAI:MaxOutputTokens and retry."
-        : $"{AiProviderIds.DisplayName(provider)} ended this stage before returning complete output because it reached its output cap. Raise AI:Providers:{AiProviderIds.DisplayName(provider)}:MaxOutputTokens and retry.";
+    private static string NoResponseIdMessage(string provider) =>
+        $"{AiProviderIds.DisplayName(provider)} accepted no background response ID; retry the analysis.";
+
+    // A stage with its own fixed cap (briefing, group naming, grouping review) ignores the configured cap, so its
+    // message does not point at that setting.
+    private static string OutputLimitMessage(string provider, int? fixedCap) =>
+        $"{AiProviderIds.DisplayName(provider)} ended this stage before returning complete output because it reached its output cap. " + (fixedCap is { } cap
+            ? $"This stage's cap is fixed at {Tokens(cap)} tokens; lower the reasoning effort, then retry."
+            : $"Raise AI:Providers:{AiProviderIds.DisplayName(provider)}:MaxOutputTokens (up to {Tokens(AiProviderRegistry.MaxOutputTokensLimit(provider))}) or lower the reasoning effort, then retry.");
+
+    private static string Tokens(int count) => count.ToString("N0", System.Globalization.CultureInfo.InvariantCulture);
 
     private AiStageResult StoredResult(Dictionary<string, string?> row) => new(row["result_text"]!, row["search_citations_json"] ?? "[]", row["actual_model"],
         long.TryParse(row["input_tokens"], out var input) ? input : null, long.TryParse(row["output_tokens"], out var output) ? output : null);

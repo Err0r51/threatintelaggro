@@ -66,11 +66,12 @@ public sealed class AiProviderSettingsTests
     }
 
     [Fact]
-    public async Task Settings_save_rejects_incomplete_or_unconfigured_pairs_and_shows_the_stored_pairs()
+    public void Settings_save_rejects_a_provider_without_a_model_and_shows_the_stored_pairs()
     {
         using var fixture = Fixture.Create(seedStageArticle: false);
         var db = fixture.Database;
         var config = Config();
+        IocExclusionSettings.Set(db, "briefing_prompt", "Custom briefing prompt");
         var registry = AiTestWiring.Registry(new CapturingHandler(_ => throw new InvalidOperationException("No request expected.")), config);
         SettingsModel Page() => new(db, new AiModelSettingsService(db, config), registry, new BriefingService(db, new NoopWriter())) { PageContext = new() };
 
@@ -79,8 +80,12 @@ public sealed class AiProviderSettingsTests
         page.AiModel = "default-model";
         page.ResearchProvider = "openai";
         page.ResearchModel = "";
-        page.OnPostSaveAiSettings();
+        Assert.IsType<Microsoft.AspNetCore.Mvc.RazorPages.PageResult>(page.OnPostSaveAiSettings());
         Assert.Contains("research", Errors(page));
+        Assert.Equal("", new AiModelSettingsService(db, config).Read().Model);
+        // and the re-rendered page keeps the overrides open and the other forms' saved values
+        Assert.True(page.ShowStageOverrides);
+        Assert.Equal("Custom briefing prompt", page.BriefingPromptInput);
 
         // A stage that sets a model without a provider is saved with the default provider, shown explicitly
         page = Page();
@@ -167,6 +172,36 @@ public sealed class AiProviderSettingsTests
         Assert.Equal(ready, page.AiProvidersReady);
     }
 
+    [Theory]
+    [InlineData("settings")]
+    [InlineData("snapshot")]
+    public async Task An_unknown_provider_fails_analysis_before_any_configuration_lookup_or_request(string where)
+    {
+        // Given a stored settings row or snapshot carrying a crafted provider ID
+        using var fixture = Fixture.Create(seedStageArticle: false);
+        var db = fixture.Database;
+        const string crafted = "Evil.Provider";
+        var recording = new RecordingConfigurationSource();
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["OpenAI:ApiKey"] = "fixture" }).Add(recording).Build();
+        var service = new AiModelSettingsService(db, config);
+        service.Save(new AiModelSettings("fixture-model", "high"));
+        var craftedJson = JsonSerializer.Serialize(new AiModelSettings("fixture-model", "high", ResearchProvider: crafted, ResearchModel: "x", Revision: 9));
+        if (where == "settings") db.Execute("UPDATE app_settings SET value=? WHERE key='ai_model_settings'", craftedJson);
+        InsertArticle(db, "pending");
+        if (where == "snapshot") db.Execute("INSERT INTO article_ai_config(article_id,config_json) VALUES(1,?)", craftedJson);
+        var handler = new CapturingHandler(_ => throw new InvalidOperationException("No request expected."));
+
+        // When analysis reads it
+        Assert.False(await Service(db, config, handler).AnalyzeOneAsync(1));
+
+        // Then it fails with a message naming the stage, before any request or a lookup that uses the crafted ID
+        var article = db.Query("SELECT ai_status,ai_error FROM articles WHERE id=1")[0];
+        Assert.Equal("failed", article["ai_status"]);
+        Assert.Contains("research stage", article["ai_error"]);
+        Assert.Empty(handler.Requests);
+        Assert.DoesNotContain(recording.Keys, key => key.Contains(crafted, StringComparison.OrdinalIgnoreCase));
+    }
+
     [Fact]
     public async Task An_unknown_default_provider_fails_briefing_and_group_naming_before_any_request()
     {
@@ -210,10 +245,11 @@ public sealed class AiProviderSettingsTests
 
         // When a failed analysis is retried after the settings change, it keeps the snapshot
         settings.Save(new AiModelSettings("model-b", "low"));
-        var service = Service(db, config, StageHandler(Article, NoDetections));
+        var service = Service(db, config, new CapturingHandler(_ => throw new InvalidOperationException("No request expected.")));
         service.QueueAnalysis(1);
         var retry = StageHandler(Article, NoDetections);
         Assert.True(await Service(db, config, retry).AnalyzeOneAsync(1), db.Query("SELECT ai_error FROM articles WHERE id=1")[0]["ai_error"]);
+        Assert.Equal(2, retry.Requests.Count);
         Assert.All(retry.Requests, request => Assert.Equal("model-a", request.Body!["model"]!.GetValue<string>()));
 
         // When it is reanalysed, it runs on the current settings
@@ -248,6 +284,68 @@ public sealed class AiProviderSettingsTests
         Assert.Equal("unavailable", detection["validation_state"]);
         Assert.Contains("KQL validation is disabled by configuration", detection["validation_json"]);
         Assert.Equal(0, db.ScalarInt("SELECT COUNT(*) FROM analysis_responses WHERE stage_key LIKE 'kql-repair-%'"));
+    }
+
+    [Fact]
+    public async Task The_kql_validator_probe_sends_nothing_when_validation_is_disabled()
+    {
+        using var fixture = Fixture.Create(seedStageArticle: false);
+        var db = fixture.Database;
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["OpenAI:ApiKey"] = "fixture", ["KqlValidator:Enabled"] = "false" }).Build();
+        var probe = new CapturingHandler(_ => throw new InvalidOperationException("The KQL validator must not be called."));
+        var page = new SettingsModel(db, new AiModelSettingsService(db, config), AiTestWiring.Registry(probe, config), new BriefingService(db, new NoopWriter()),
+            httpClients: AiTestWiring.ClientFactory(probe), configuration: config) { PageContext = new() };
+
+        Assert.False(page.KqlValidatorEnabled);
+        Assert.IsType<Microsoft.AspNetCore.Mvc.RedirectToPageResult>(await page.OnPostTestKqlValidatorAsync(CancellationToken.None));
+
+        Assert.Empty(probe.Requests);
+        Assert.Contains("KQL validation is turned off", page.Notice);
+    }
+
+    [Theory]
+    [InlineData("article-analysis")]
+    [InlineData("detection-generation")]
+    public async Task A_reply_that_is_not_json_goes_to_validation_repair(string stage)
+    {
+        // Given a provider whose first reply for the stage is not JSON, and whose repair reply is valid
+        using var fixture = Fixture.Create(seedStageArticle: false);
+        var db = fixture.Database;
+        var config = Config();
+        new AiModelSettingsService(db, config).Save(new AiModelSettings("fixture-model", "high"));
+        InsertArticle(db, "pending");
+        var handler = stage == "article-analysis"
+            ? StageHandler(Research, "{not json", Article, NoDetections)
+            : StageHandler(Research, Article, "{not json", NoDetections);
+
+        // When the article is analysed, then the repair reply is used and the analysis completes
+        Assert.True(await Service(db, config, handler).AnalyzeOneAsync(1), db.Query("SELECT ai_error FROM articles WHERE id=1")[0]["ai_error"]);
+        Assert.Equal(4, handler.Requests.Count);
+        Assert.Equal("completed", db.Query("SELECT status FROM analysis_responses WHERE article_id=1 AND stage_key=?", $"{stage}-validation-repair").Single()["status"]);
+    }
+
+    [Fact]
+    public async Task An_unreadable_research_reply_is_discarded_so_a_retry_asks_again()
+    {
+        using var fixture = Fixture.Create(seedStageArticle: false);
+        var db = fixture.Database;
+        var config = Config();
+        new AiModelSettingsService(db, config).Save(new AiModelSettings("fixture-model", "high"));
+        InsertArticle(db, "pending");
+
+        // When the research reply is not JSON, the analysis fails and the reply is not kept
+        Assert.False(await Service(db, config, StageHandler("{not json")).AnalyzeOneAsync(1));
+        Assert.Contains("research reply could not be read", db.Query("SELECT ai_error FROM articles WHERE id=1")[0]["ai_error"]);
+        var row = db.Query("SELECT status,result_text FROM analysis_responses WHERE article_id=1 AND stage_key='research'").Single();
+        Assert.Equal("failed", row["status"]);
+        Assert.Null(row["result_text"]);
+
+        // Then a retry asks for research again and completes
+        var service = Service(db, config, new CapturingHandler(_ => throw new InvalidOperationException("No request expected.")));
+        service.QueueAnalysis(1);
+        var retry = StageHandler(Research, Article, NoDetections);
+        Assert.True(await Service(db, config, retry).AnalyzeOneAsync(1), db.Query("SELECT ai_error FROM articles WHERE id=1")[0]["ai_error"]);
+        Assert.Equal(3, retry.Requests.Count);
     }
 
     private static void InsertArticle(AppDatabase db, string status) =>

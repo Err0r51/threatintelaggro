@@ -8,6 +8,8 @@ internal static class AiTestWiring
 {
     public static AiProviderRegistry Registry(HttpMessageHandler handler, IConfiguration config) => new(config, new HandlerClientFactory(handler));
 
+    public static IHttpClientFactory ClientFactory(HttpMessageHandler handler) => new HandlerClientFactory(handler);
+
     public static AiStageRunner Runner(HttpMessageHandler handler, AppDatabase db, IConfiguration config) =>
         new(Registry(handler, config), db, NullLogger<AiStageRunner>.Instance);
 

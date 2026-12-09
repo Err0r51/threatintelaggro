@@ -60,6 +60,14 @@ public sealed class SettingsModel(AppDatabase database, AiModelSettingsService a
     public IReadOnlyList<AiProviderStatus> ProviderStatuses { get; private set; } = [];
     public bool AiProvidersReady { get; private set; }
     public bool ShowStageOverrides { get; private set; }
+    public bool KqlValidatorEnabled => configuration?.GetValue("KqlValidator:Enabled", true) ?? true;
+
+    private bool StageOverridesEntered() => new[]
+    {
+        ResearchProvider, ResearchModel, ResearchEffort, ArticleProvider, ArticleModel, ArticleEffort,
+        DetectionProvider, DetectionModel, DetectionEffort, RepairProvider, RepairModel, RepairEffort,
+        GroupingProvider, GroupingModel, GroupingEffort
+    }.Any(x => !string.IsNullOrEmpty(x));
     [BindProperty] public string IocExclusion { get; set; } = "";
     [BindProperty] public int IpExpiryDays { get; set; } = ExpirySettings.DefaultIpDays;
     [BindProperty] public int DomainExpiryDays { get; set; } = ExpirySettings.DefaultDomainDays;
@@ -191,6 +199,8 @@ public sealed class SettingsModel(AppDatabase database, AiModelSettingsService a
         catch (ArgumentException ex)
         {
             ModelState.AddModelError(string.Empty, ex.ParamName is null ? ex.Message : ex.Message.Replace($" (Parameter '{ex.ParamName}')", "", StringComparison.Ordinal));
+            // A rejected stage pair is only visible, and fixable, with the overrides open.
+            ShowStageOverrides = StageOverridesEntered();
             Notice = null;
             Load(preserveAiInput: true);
             return Page();
@@ -219,6 +229,11 @@ public sealed class SettingsModel(AppDatabase database, AiModelSettingsService a
 
     public async Task<IActionResult> OnPostTestKqlValidatorAsync(CancellationToken cancellationToken)
     {
+        if (!KqlValidatorEnabled)
+        {
+            Notice = "KQL validation is turned off (KqlValidator:Enabled=false), so no probe was sent.";
+            return RedirectToPage();
+        }
         var endpoint = configuration?["KqlValidator:Endpoint"] ?? "https://mcp.xdrinternals.com/mcp";
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(8));
@@ -462,7 +477,7 @@ public sealed class SettingsModel(AppDatabase database, AiModelSettingsService a
         var savedTime = IocExclusionSettings.Get(database, "briefing_time_utc");
         BriefingTimeUtc = TimeOnly.TryParse(savedTime, out var configuredTime) ? configuredTime.ToString("HH:mm") : "06:00";
         BriefingPrompt = BriefingService.ResolvePrompt(IocExclusionSettings.Get(database, "briefing_prompt"));
-        BriefingEnabledInput = BriefingEnabled; BriefingTimeInput = BriefingTimeUtc; if (!preserveAiInput) BriefingPromptInput = BriefingPrompt;
+        BriefingEnabledInput = BriefingEnabled; BriefingTimeInput = BriefingTimeUtc; BriefingPromptInput = BriefingPrompt;
         BriefingFeedActive = !string.IsNullOrWhiteSpace(IocExclusionSettings.Get(database, "briefing_rss_hash"));
         DiagnosticsVisible = IocExclusionSettings.Get(database, "diagnostics_visible") == "true";
         DiagnosticsVisibleInput = DiagnosticsVisible;

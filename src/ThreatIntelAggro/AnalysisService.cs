@@ -162,8 +162,19 @@ public sealed class AnalysisService(HttpClient http, SafePublicFetcher fetcher, 
                     var citationProbe = db.Query("SELECT search_citations_json FROM analysis_responses WHERE article_id=? AND stage_key='article-search-citations'", id).FirstOrDefault()?["search_citations_json"] ?? "[]";
                     citations = MergeSearchCitations(citations, citationProbe);
                 }
-                var searchExcerpts = BuildSearchExcerptSources(research, citations);
-                var refs = NormalizeReferences(research, articleUrl);
+                List<(string Url, string Title, string Content)> searchExcerpts;
+                List<ResearchReference> refs;
+                try
+                {
+                    searchExcerpts = BuildSearchExcerptSources(research, citations);
+                    refs = NormalizeReferences(research, articleUrl);
+                }
+                catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException)
+                {
+                    // Left cached as completed, an unreadable reply would fail every retry the same way.
+                    DiscardStageReplies(id, "research");
+                    throw new InvalidOperationException("The research reply could not be read. It was discarded, so a retry asks again.");
+                }
                 foreach (var reference in refs.Take(8))
                 {
                     if (reference.Url == articleUrl || !IsPublicHttp(reference.Url)) continue;
@@ -362,8 +373,17 @@ public sealed class AnalysisService(HttpClient http, SafePublicFetcher fetcher, 
                         var repairSchema = new JsonObject { ["type"]="object",["additionalProperties"]=false,["required"]=new JsonArray("kql"),["properties"]=new JsonObject { ["kql"]=Str() } };
                         var repaired = await CallModelAsync("Repair this Microsoft Defender XDR / Sentinel unified KQL query using the static validation diagnostics. Keep the detection intent and only change what is needed for valid KQL. Return only the corrected query in the required JSON object.", JsonSerializer.Serialize(new { query=kql, diagnostics=validation.GetProperty("diagnostics") }), repairSchema, false, ct, id, stageKey: $"kql-repair-{detectionIndex}");
                         rawOutput = repaired;
-                        using var repairedDoc = JsonDocument.Parse(repaired);
-                        var corrected = repairedDoc.RootElement.GetProperty("kql").GetString();
+                        string? corrected;
+                        try
+                        {
+                            using var repairedDoc = JsonDocument.Parse(repaired);
+                            corrected = repairedDoc.RootElement.GetProperty("kql").GetString();
+                        }
+                        catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException)
+                        {
+                            DiscardStageReplies(id, $"kql-repair-{detectionIndex}");
+                            throw new InvalidOperationException("The KQL repair reply could not be read. It was discarded, so a retry asks again.");
+                        }
                         if (!string.IsNullOrWhiteSpace(corrected)) { kql = Clean(corrected, 60000, kql); validation = await ValidateKqlAsync(kql, ct); }
                     }
                     var keyValue = Clean(d?["local_key"]?.GetValue<string>(), 80, Guid.NewGuid().ToString("N"));
@@ -623,12 +643,21 @@ public sealed class AnalysisService(HttpClient http, SafePublicFetcher fetcher, 
 
     private static bool IsPublicHttp(string? value) => Uri.TryCreate(value, UriKind.Absolute, out var u) && u.Scheme is "http" or "https" && string.IsNullOrEmpty(u.UserInfo);
 
+    // Every failure is an InvalidOperationException, so malformed JSON or a missing field goes to validation repair
+    // like any other contract violation, as it does for article analysis.
     private static void ValidateDetectionJson(string json)
     {
-        using var doc = JsonDocument.Parse(json); var root = doc.RootElement;
-        var outcome = root.GetProperty("outcome").GetString(); var ds = root.GetProperty("detections");
-        if (outcome is not ("drafts_generated" or "no_supported_detection") || ds.ValueKind != JsonValueKind.Array || (outcome == "no_supported_detection" && ds.GetArrayLength() != 0) || ds.GetArrayLength() > 3) throw new InvalidOperationException("Detection output did not match the required v1 contract.");
-        foreach (var d in ds.EnumerateArray()) if (string.IsNullOrWhiteSpace(d.GetProperty("kql").GetString()) || string.IsNullOrWhiteSpace(d.GetProperty("alert_title").GetString())) throw new InvalidOperationException("A detection is missing its alert title or KQL.");
+        try
+        {
+            using var doc = JsonDocument.Parse(json); var root = doc.RootElement;
+            var outcome = root.GetProperty("outcome").GetString(); var ds = root.GetProperty("detections");
+            if (outcome is not ("drafts_generated" or "no_supported_detection") || ds.ValueKind != JsonValueKind.Array || (outcome == "no_supported_detection" && ds.GetArrayLength() != 0) || ds.GetArrayLength() > 3) throw new InvalidOperationException("Detection output did not match the required v1 contract.");
+            foreach (var d in ds.EnumerateArray()) if (string.IsNullOrWhiteSpace(d.GetProperty("kql").GetString()) || string.IsNullOrWhiteSpace(d.GetProperty("alert_title").GetString())) throw new InvalidOperationException("A detection is missing its alert title or KQL.");
+        }
+        catch (Exception ex) when (ex is JsonException or KeyNotFoundException)
+        {
+            throw new InvalidOperationException($"Detection output did not match the required v1 contract: {ex.Message}");
+        }
     }
 
     private static JsonObject ScreenshotExtractionSchema() => new() { ["type"]="object",["additionalProperties"]=false,["required"]=new JsonArray("suggested_title","platform","transcript","author_name","author_handle","author_verified","author_evidence","posted_at","timestamp_evidence","post_url"),["properties"]=new JsonObject {
