@@ -11,7 +11,7 @@
     <PackageReference Include="JsonSchema.Net" Version="9.7.1" />
     <PackageReference Include="Microsoft.Extensions.AI" Version="11.0.1" />
     <PackageReference Include="Microsoft.Extensions.AI.OpenAI" Version="11.0.1" />
-    <PackageReference Include="YamlDotNet" Version="18.1.0" />
+    <PackageReference Include="YamlDotNet" Version="18.1.1" />
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="Schemas/XDRConverter.schema.json" />
