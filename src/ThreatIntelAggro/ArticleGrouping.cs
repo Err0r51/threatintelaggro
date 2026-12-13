@@ -264,8 +264,10 @@ public sealed partial class ArticleGroupingService(AppDatabase database)
         (string Key, string Label)[] Campaigns, string[] References);
 }
 
-public sealed class ArticleGroupingWorker(AppDatabase database, ArticleGroupingService groups, AiArticleGroupNameGenerator names, ILogger<ArticleGroupingWorker> log, ArticleGroupingAiReviewer? aiReviewer = null) : BackgroundService
+public sealed class ArticleGroupingWorker(AppDatabase database, ArticleGroupingService groups, AiArticleGroupNameGenerator names, ILogger<ArticleGroupingWorker> log, ArticleGroupingAiReviewer? aiReviewer = null, AiUsageService? usageService = null) : BackgroundService
 {
+    private const string PendingAiAfterPauseKey = "grouping_ai_pending_after_pause";
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(5));
@@ -273,7 +275,23 @@ public sealed class ArticleGroupingWorker(AppDatabase database, ArticleGroupingS
         {
             try
             {
-                if (database.ScalarInt("SELECT COUNT(*) FROM article_group_state WHERE revision<>completed_revision OR algorithm_version<>?", ArticleGroupingService.AlgorithmVersion) == 0) continue;
+                var needsReconcile = database.ScalarInt("SELECT COUNT(*) FROM article_group_state WHERE revision<>completed_revision OR algorithm_version<>?", ArticleGroupingService.AlgorithmVersion) > 0;
+                var pendingAfterPause = IocExclusionSettings.Get(database, PendingAiAfterPauseKey) == "true";
+                if (!needsReconcile && !pendingAfterPause) continue;
+
+                var usage = usageService ?? new AiUsageService(database);
+                var budget = usage.GetBudgetStatus();
+                if (budget.IsPaused)
+                {
+                    if (needsReconcile)
+                    {
+                        groups.Reconcile();
+                        IocExclusionSettings.Set(database, PendingAiAfterPauseKey, "true");
+                    }
+                    log.LogDebug("Article grouping AI steps paused by budget cap: {Reason}", budget.SummaryText);
+                    continue;
+                }
+
                 var candidates = groups.Reconcile();
                 if (aiReviewer is not null && ArticleGroupingAiSettings.Read(database).Enabled)
                 {
@@ -292,6 +310,13 @@ public sealed class ArticleGroupingWorker(AppDatabase database, ArticleGroupingS
                         remaining.RemoveRange(0, batch.Length);
                     }
                 }
+                if (usage.GetBudgetStatus().IsPaused)
+                {
+                    IocExclusionSettings.Set(database, PendingAiAfterPauseKey, "true");
+                    continue;
+                }
+                if (pendingAfterPause)
+                    IocExclusionSettings.Set(database, PendingAiAfterPauseKey, "false");
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
             catch (Exception ex) { log.LogError(ex, "Article grouping reconciliation failed; it will be retried."); }
@@ -398,6 +423,11 @@ public sealed class AiArticleGroupNameGenerator(AiStageRunner runner, AiModelSet
                 }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+            catch (AiBudgetPausedException exception)
+            {
+                log.LogInformation("Article group naming paused by AI budget cap; deterministic labels will be used. {Reason}", exception.Message);
+                break;
+            }
             catch (Exception exception) when (exception is HttpRequestException or JsonException or InvalidOperationException or KeyNotFoundException or InvalidCastException)
             {
                 log.LogWarning("Article group names were not generated; deterministic labels will be used. {Reason}", exception.Message);

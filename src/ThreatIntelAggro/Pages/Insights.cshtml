@@ -15,6 +15,7 @@
     <p class="subhead">Vendors, industries, threat actors, MITRE TTPs, and CVEs extracted from analyzed reports.</p>
   </div>
   <form method="get" class="insight-filter-form" data-fragment-filter>
+    <input type="hidden" name="aiPeriod" value="@Model.AiPeriod" />
     <label class="insight-filter-field">
       <span>WINDOW</span>
       <select id="insight-days" name="days" data-auto-submit>
@@ -594,6 +595,166 @@
     </div>
   }
   <p class="insight-disclaimer co-mention-disclaimer">Co-mentions reflect shared reporting only; they do not establish causation, targeting, or a confirmed relationship.</p>
+</section>
+
+<section id="ai-telemetry" class="panel ai-telemetry-panel" aria-labelledby="ai-telemetry-title">
+  <div class="panel-head ai-telemetry-head">
+    <div class="panel-title">
+      <span class="section-index" aria-hidden="true">◎</span>
+      <div>
+        <div class="eyebrow">AI PIPELINE TELEMETRY / @Model.AiTelemetry.PeriodLabel / ESTIMATED SPEND</div>
+        <h2 id="ai-telemetry-title">AI token &amp; cost usage</h2>
+      </div>
+    </div>
+    <div class="ai-telemetry-controls">
+      <div class="insight-view-switch" role="navigation" aria-label="AI usage period">
+        <a class="insight-switch-btn @(Model.AiPeriod == "today" ? "is-active" : "")" href="@Model.AiPeriodHref("today")" aria-current="@(Model.AiPeriod == "today" ? "page" : null)">TODAY (UTC)</a>
+        <a class="insight-switch-btn @(Model.AiPeriod == "month" ? "is-active" : "")" href="@Model.AiPeriodHref("month")" aria-current="@(Model.AiPeriod == "month" ? "page" : null)">MONTH (UTC)</a>
+        <a class="insight-switch-btn @(Model.AiPeriod == "window" ? "is-active" : "")" href="@Model.AiPeriodHref("window")" aria-current="@(Model.AiPeriod == "window" ? "page" : null)">LAST @Model.Days DAYS</a>
+      </div>
+      <a class="small-action" asp-page="/Settings" asp-fragment="ai-budget-settings">BUDGET &amp; PRICING</a>
+    </div>
+  </div>
+
+  <div class="ai-telemetry-summary-grid">
+    <div class="ai-telemetry-card">
+      <div class="ai-telemetry-card-head">
+        <span class="ai-telemetry-label">TODAY (UTC)</span>
+        <span class="ai-telemetry-cost">@InsightsModel.FormatCostEstimate(Model.AiTelemetry.Today.EstimatedCostUsd) <small>est.</small></span>
+      </div>
+      <div class="ai-telemetry-value">@Model.AiTelemetry.Today.TotalTokens.ToString("N0") <span class="unit-mark">TOKENS</span></div>
+      <div class="ai-telemetry-meta">In @Model.AiTelemetry.Today.InputTokens.ToString("N0") · Out @Model.AiTelemetry.Today.OutputTokens.ToString("N0") · @Model.AiTelemetry.Today.CallCount calls</div>
+      @if (Model.AiTelemetry.Budget.DailyTokenCap is { } dtc)
+      {
+        var pct = InsightsModel.CapPercent(Model.AiTelemetry.Today.TotalTokens, dtc);
+        <div class="ai-cap-note">Daily token cap: @Model.AiTelemetry.Today.TotalTokens.ToString("N0") / @dtc.ToString("N0") (@pct%)</div>
+        <div class="metric-bar"><i style="width:@pct%"></i></div>
+      }
+      @if (Model.AiTelemetry.Budget.DailyCostCapUsd is { } dcc)
+      {
+        var pct = InsightsModel.CapPercent(Model.AiTelemetry.Today.EstimatedCostUsd, dcc);
+        <div class="ai-cap-note">Daily spend cap: @InsightsModel.FormatCostEstimate(Model.AiTelemetry.Today.EstimatedCostUsd) / @InsightsModel.FormatCostEstimate(dcc) est. (@pct%)</div>
+        <div class="metric-bar"><i style="width:@pct%"></i></div>
+      }
+    </div>
+
+    <div class="ai-telemetry-card">
+      <div class="ai-telemetry-card-head">
+        <span class="ai-telemetry-label">CURRENT MONTH (UTC)</span>
+        <span class="ai-telemetry-cost">@InsightsModel.FormatCostEstimate(Model.AiTelemetry.Month.EstimatedCostUsd) <small>est.</small></span>
+      </div>
+      <div class="ai-telemetry-value">@Model.AiTelemetry.Month.TotalTokens.ToString("N0") <span class="unit-mark">TOKENS</span></div>
+      <div class="ai-telemetry-meta">In @Model.AiTelemetry.Month.InputTokens.ToString("N0") · Out @Model.AiTelemetry.Month.OutputTokens.ToString("N0") · @Model.AiTelemetry.Month.CallCount calls</div>
+      @if (Model.AiTelemetry.Budget.MonthlyTokenCap is { } mtc)
+      {
+        var pct = InsightsModel.CapPercent(Model.AiTelemetry.Month.TotalTokens, mtc);
+        <div class="ai-cap-note">Monthly token cap: @Model.AiTelemetry.Month.TotalTokens.ToString("N0") / @mtc.ToString("N0") (@pct%)</div>
+        <div class="metric-bar"><i style="width:@pct%"></i></div>
+      }
+      @if (Model.AiTelemetry.Budget.MonthlyCostCapUsd is { } mcc)
+      {
+        var pct = InsightsModel.CapPercent(Model.AiTelemetry.Month.EstimatedCostUsd, mcc);
+        <div class="ai-cap-note">Monthly spend cap: @InsightsModel.FormatCostEstimate(Model.AiTelemetry.Month.EstimatedCostUsd) / @InsightsModel.FormatCostEstimate(mcc) est. (@pct%)</div>
+        <div class="metric-bar"><i style="width:@pct%"></i></div>
+      }
+    </div>
+
+    <div class="ai-telemetry-card">
+      <div class="ai-telemetry-card-head">
+        <span class="ai-telemetry-label">BUDGET GUARDRAIL</span>
+        <span class="api-key-status @(Model.AiTelemetry.Budget.IsPaused ? "is-missing" : "is-active")">
+          @(Model.AiTelemetry.Budget.IsPaused ? "PAUSED · CAP REACHED" : Model.AiTelemetry.Budget.HasAnyCap ? "ACTIVE" : "NO CAPS SET")
+        </span>
+      </div>
+      <div class="ai-telemetry-value">@InsightsModel.FormatCostEstimate(Model.AiTelemetry.Period.EstimatedCostUsd) <span class="unit-mark">EST. (@Model.AiTelemetry.PeriodLabel)</span></div>
+      <div class="ai-telemetry-meta">
+        @(Model.AiTelemetry.Budget.IsPaused
+            ? Model.AiTelemetry.Budget.SummaryText
+            : Model.AiTelemetry.Budget.HasAnyCap
+                ? "Background AI analysis, scheduled briefings, and AI grouping are within configured limits."
+                : "Configure optional daily or monthly token and spend caps in Settings.")
+      </div>
+      @if (Model.AiTelemetry.Period.UnpricedCallCount > 0)
+      {
+        <div class="ai-cap-note">@Model.AiTelemetry.Period.UnpricedCallCount call(s) used a model without a configured price rate ($0.00 est. contribution).</div>
+      }
+    </div>
+  </div>
+
+  <div class="insight-subtabs ai-breakdown-tabs" role="tablist" aria-label="AI usage breakdown dimension">
+    <button type="button" role="tab" class="insight-subtab-btn is-active" data-ai-tab="stage" aria-selected="true">BY STAGE <span>@Model.AiTelemetry.ByStage.Count</span></button>
+    <button type="button" role="tab" class="insight-subtab-btn" data-ai-tab="model" aria-selected="false">BY MODEL <span>@Model.AiTelemetry.ByModel.Count</span></button>
+    <button type="button" role="tab" class="insight-subtab-btn" data-ai-tab="feed" aria-selected="false">BY SOURCE FEED <span>@Model.AiTelemetry.ByFeed.Count</span></button>
+  </div>
+
+  @{
+    var aiTabs = new (string Key, string EmptyText, string ItemHeading, IReadOnlyList<AiUsageBreakdownRow> Rows)[]
+    {
+      ("stage", "No AI stage calls recorded in this period.", "Pipeline stage", Model.AiTelemetry.ByStage),
+      ("model", "No model usage recorded in this period.", "Model", Model.AiTelemetry.ByModel),
+      ("feed", "No feed usage recorded in this period.", "Source feed", Model.AiTelemetry.ByFeed)
+    };
+  }
+
+  @foreach (var tab in aiTabs)
+  {
+    <div class="ai-breakdown-panel" data-ai-panel="@tab.Key" hidden="@(tab.Key != "stage")">
+      @if (tab.Rows.Count == 0)
+      {
+        <p class="insight-no-risers">@tab.EmptyText</p>
+      }
+      else
+      {
+        <div class="ai-usage-table-wrap" role="region" aria-label="@tab.ItemHeading breakdown" tabindex="0">
+          <table class="ai-usage-table">
+            <thead>
+              <tr>
+                <th scope="col">@tab.ItemHeading</th>
+                <th scope="col" class="num">Calls</th>
+                <th scope="col" class="num">Input tokens</th>
+                <th scope="col" class="num">Output tokens</th>
+                <th scope="col" class="num">Total tokens</th>
+                <th scope="col" class="num">Share</th>
+                <th scope="col" class="num">Est. cost (USD)</th>
+              </tr>
+            </thead>
+            <tbody>
+              @foreach (var row in tab.Rows)
+              {
+                <tr>
+                  <td>
+                    <div class="ai-usage-name">@row.Label</div>
+                    @if (!string.IsNullOrWhiteSpace(row.Subtitle))
+                    {
+                      <div class="ai-usage-sub">@row.Subtitle</div>
+                    }
+                  </td>
+                  <td class="num">@row.CallCount.ToString("N0")</td>
+                  <td class="num">@row.InputTokens.ToString("N0")</td>
+                  <td class="num">@row.OutputTokens.ToString("N0")</td>
+                  <td class="num"><strong>@row.TotalTokens.ToString("N0")</strong></td>
+                  <td class="num">@row.SharePercent.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)%</td>
+                  <td class="num">
+                    <span class="ai-cost-cell">@InsightsModel.FormatCostEstimate(row.EstimatedCostUsd) est.</span>
+                    @if (row.UnpricedCallCount > 0)
+                    {
+                      <span class="ai-unpriced-note">(@row.UnpricedCallCount unpriced)</span>
+                    }
+                    else if (row.ZeroRatedCallCount == row.CallCount && row.EstimatedCostUsd == 0m)
+                    {
+                      <span class="ai-zero-note">($0 rate)</span>
+                    }
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </div>
+      }
+    </div>
+  }
+
+  <p class="insight-disclaimer">Cost figures are estimates calculated from the configurable model price table in Settings. Local / self-hosted models default to $0.00 unless overridden; unpriced models contribute $0.00 and are labeled unpriced.</p>
 </section>
 
 <script type="application/json" id="insights-entity-data" nonce="@cspNonce">@Html.Raw(Model.EntityDataJson)</script>

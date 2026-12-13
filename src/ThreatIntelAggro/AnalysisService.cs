@@ -8,19 +8,23 @@ using System.Text.RegularExpressions;
 
 namespace ThreatIntelAggro;
 
-public sealed class AnalysisService(HttpClient http, SafePublicFetcher fetcher, AppDatabase db, IConfiguration config, ILogger<AnalysisService> log, AiModelSettingsService aiSettings, AiStageRunner runner, NotificationService? notifications = null, TlpPolicyService? tlpPolicy = null)
+public sealed class AnalysisService(HttpClient http, SafePublicFetcher fetcher, AppDatabase db, IConfiguration config, ILogger<AnalysisService> log, AiModelSettingsService aiSettings, AiStageRunner runner, NotificationService? notifications = null, TlpPolicyService? tlpPolicy = null, AiUsageService? usageService = null)
 {
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly TlpPolicyService _tlp = tlpPolicy ?? new TlpPolicyService(db, config);
+    private readonly AiUsageService _usage = usageService ?? runner.Usage;
     // One key per distinct pair: "kql-repair-0" stands for every repair stage, "screenshot-extraction" for the stages that use the default pair.
     private static readonly string[] ProviderStages = ["research", "article-analysis", "detection-generation", "kql-repair-0", "screenshot-extraction"];
 
-    public void QueueAnalysis(long articleId)
+    public void QueueAnalysis(long articleId, bool manualOverride = false)
     {
-        db.Execute("UPDATE articles SET ai_status='pending',ai_error=NULL WHERE id=? AND ai_status IN ('pending','failed','held')", articleId);
+        if (manualOverride)
+            db.Execute("UPDATE articles SET ai_status='pending',ai_error=NULL,ai_manual_override=1 WHERE id=? AND ai_status IN ('pending','failed','held')", articleId);
+        else
+            db.Execute("UPDATE articles SET ai_status='pending',ai_error=NULL WHERE id=? AND ai_status IN ('pending','failed','held')", articleId);
     }
 
-    public bool QueueReanalysis(long articleId)
+    public bool QueueReanalysis(long articleId, bool manualOverride = false)
     {
         var queued = false;
         db.Transaction(() =>
@@ -29,7 +33,7 @@ public sealed class AnalysisService(HttpClient http, SafePublicFetcher fetcher, 
             // A reanalysis runs on the current settings: the stage cache and the settings snapshot both go.
             db.Execute("DELETE FROM analysis_responses WHERE article_id=?", articleId);
             db.Execute("DELETE FROM article_ai_config WHERE article_id=?", articleId);
-            db.Execute("UPDATE articles SET ai_status='pending',ai_error=NULL WHERE id=?", articleId);
+            db.Execute("UPDATE articles SET ai_status='pending',ai_error=NULL,ai_manual_override=? WHERE id=?", manualOverride ? 1 : 0, articleId);
             queued = true;
         });
         return queued;
@@ -41,10 +45,25 @@ public sealed class AnalysisService(HttpClient http, SafePublicFetcher fetcher, 
         try
         {
             if (!runner.Providers.AnyConfigured) return false;
-            var row = requestedId is null
-                ? db.Query("SELECT a.id,a.title,a.url,a.summary,a.content_text,a.screenshot_data_url,a.screenshot_metadata_json,a.feed_title,COALESCE(a.tlp,'TLP:CLEAR') AS tlp,f.url AS feed_url,COALESCE(f.ioc_auto_approve,0) AS ioc_auto_approve FROM articles a LEFT JOIN feeds f ON f.id=a.feed_id WHERE a.ai_status='pending' ORDER BY a.first_seen_utc LIMIT 1").FirstOrDefault()
-                : db.Query("SELECT a.id,a.title,a.url,a.summary,a.content_text,a.screenshot_data_url,a.screenshot_metadata_json,a.feed_title,COALESCE(a.tlp,'TLP:CLEAR') AS tlp,f.url AS feed_url,COALESCE(f.ioc_auto_approve,0) AS ioc_auto_approve FROM articles a LEFT JOIN feeds f ON f.id=a.feed_id WHERE a.id=? AND a.ai_status='pending'", requestedId.Value).FirstOrDefault();
+            const string selectColumns = "SELECT a.id,a.title,a.url,a.summary,a.content_text,a.screenshot_data_url,a.screenshot_metadata_json,a.feed_title,COALESCE(a.tlp,'TLP:CLEAR') AS tlp,COALESCE(a.ai_manual_override,0) AS ai_manual_override,f.url AS feed_url,COALESCE(f.ioc_auto_approve,0) AS ioc_auto_approve FROM articles a LEFT JOIN feeds f ON f.id=a.feed_id";
+            Dictionary<string, string?>? row;
+            if (requestedId is null)
+            {
+                row = db.Query($"{selectColumns} WHERE a.ai_status='pending' AND COALESCE(a.ai_manual_override,0)=1 ORDER BY a.first_seen_utc LIMIT 1").FirstOrDefault();
+                if (row is null)
+                {
+                    if (_usage.GetBudgetStatus().IsPaused) return false;
+                    row = db.Query($"{selectColumns} WHERE a.ai_status='pending' ORDER BY a.first_seen_utc LIMIT 1").FirstOrDefault();
+                }
+            }
+            else
+            {
+                row = db.Query($"{selectColumns} WHERE a.id=? AND a.ai_status='pending'", requestedId.Value).FirstOrDefault();
+                if (row is not null && row.GetValueOrDefault("ai_manual_override") != "1" && _usage.GetBudgetStatus().IsPaused)
+                    return false;
+            }
             if (row is null) return false;
+            var isManualOverride = row.GetValueOrDefault("ai_manual_override") == "1";
             var id = long.Parse(row["id"]!);
             var articleTlp = TlpLevels.Normalize(row.GetValueOrDefault("tlp"));
             var policySettings = _tlp.Read();
@@ -57,11 +76,11 @@ public sealed class AnalysisService(HttpClient http, SafePublicFetcher fetcher, 
                 {
                     var holdReason = _tlp.ResolveStage(runSettings, runner.Providers, "article-analysis", articleTlp).BlockReason
                         ?? $"Held for manual review: {articleTlp} meets or exceeds the cloud AI restriction threshold ({policySettings.AiBlockThreshold}).";
-                    db.Execute("UPDATE articles SET ai_status='held',ai_error=? WHERE id=?", holdReason, id);
+                    db.Execute("UPDATE articles SET ai_status='held',ai_error=?,ai_manual_override=0 WHERE id=?", holdReason, id);
                 }
                 else
                 {
-                    db.Execute("UPDATE articles SET ai_status='failed',ai_error=? WHERE id=?", "AI model settings are incomplete. Choose a model and reasoning effort in Settings, then retry analysis.", id);
+                    db.Execute("UPDATE articles SET ai_status='failed',ai_error=?,ai_manual_override=0 WHERE id=?", "AI model settings are incomplete. Choose a model and reasoning effort in Settings, then retry analysis.", id);
                 }
                 return false;
             }
@@ -72,7 +91,7 @@ public sealed class AnalysisService(HttpClient http, SafePublicFetcher fetcher, 
                 {
                     db.Execute("DELETE FROM article_ai_config WHERE article_id=?", id);
                     db.Execute("DELETE FROM analysis_responses WHERE article_id=?", id);
-                    db.Execute("UPDATE articles SET ai_status=?,ai_error=? WHERE id=?", failure.Held ? "held" : "failed", failure.Message, id);
+                    db.Execute("UPDATE articles SET ai_status=?,ai_error=?,ai_manual_override=0 WHERE id=?", failure.Held ? "held" : "failed", failure.Message, id);
                 });
                 return false;
             }
@@ -82,6 +101,7 @@ public sealed class AnalysisService(HttpClient http, SafePublicFetcher fetcher, 
             db.Execute("UPDATE articles SET ai_status='analyzing',ai_error=NULL WHERE id=?", id);
             var currentStage = "article-fetch";
             string? rawOutput = null;
+            using var overrideScope = isManualOverride ? AiBudgetOverrideScope.Enter() : null;
             try
             {
                 var articleUrl = row["url"]!;
@@ -426,7 +446,7 @@ public sealed class AnalysisService(HttpClient http, SafePublicFetcher fetcher, 
                     db.Execute("DELETE FROM source_snapshots WHERE article_id=?", id);
                     foreach (var source in allSources)
                         db.Execute("INSERT INTO source_snapshots(article_id,source_id,content) VALUES(?,?,?)", id, source!["source_id"]!.GetValue<string>(), source["content"]!.GetValue<string>());
-                    db.Execute("UPDATE articles SET analysis_json=?,evidence_verified=1,source_ledger_json=?,category=CASE WHEN category_manual=0 THEN ? ELSE category END,summary=CASE WHEN ?<>'' AND (feed_title LIKE 'Ad hoc · %' OR summary='Submitted for one-off analysis.') THEN ? ELSE summary END,ai_status='analyzed',analyzed_utc=? WHERE id=?", articleJson, sourceLedger.ToJsonString(), category, overview, overview, now, id);
+                    db.Execute("UPDATE articles SET analysis_json=?,evidence_verified=1,source_ledger_json=?,category=CASE WHEN category_manual=0 THEN ? ELSE category END,summary=CASE WHEN ?<>'' AND (feed_title LIKE 'Ad hoc · %' OR summary='Submitted for one-off analysis.') THEN ? ELSE summary END,ai_status='analyzed',analyzed_utc=?,ai_manual_override=0 WHERE id=?", articleJson, sourceLedger.ToJsonString(), category, overview, overview, now, id);
                     foreach (var detection in pendingDetections)
                         db.Execute("""
                             INSERT INTO detections(article_id,local_key,alert_title,description,severity,rationale,kql,yaml,playbook_json,mitre_json,telemetry_json,references_json,status,archived,validation_state,validation_json,guid,created_utc,updated_utc,xdr_tactic,xdr_techniques_json,behaviors_json,source_ids_json)
@@ -440,12 +460,18 @@ public sealed class AnalysisService(HttpClient http, SafePublicFetcher fetcher, 
                 catch (Exception ex) { log.LogWarning(ex, "Outbound notification evaluation failed for article {ArticleId}", id); }
                 return true;
             }
+            catch (AiBudgetPausedException ex)
+            {
+                db.Execute("UPDATE articles SET ai_status='pending',ai_error=NULL,ai_manual_override=0 WHERE id=?", id);
+                log.LogInformation("Paused analysis for article {ArticleId} during stage {Stage}: {Message}", id, currentStage, ex.Message);
+                return false;
+            }
             catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
                 var diagnostic = DescribeFailure(ex, currentStage);
                 AnalysisDiagnostics.RecordArticle(db, id, currentStage, diagnostic, rawOutput);
                 var status = ex is TlpPolicyBlockedException ? "held" : "failed";
-                db.Execute("UPDATE articles SET ai_status=?,ai_error=? WHERE id=?", status, Clean(diagnostic, 1200, "Analysis failed"), id);
+                db.Execute("UPDATE articles SET ai_status=?,ai_error=?,ai_manual_override=0 WHERE id=?", status, Clean(diagnostic, 1200, "Analysis failed"), id);
                 log.LogWarning(ex, "Analysis {Status} for article {ArticleId} during stage {Stage}: {Error}", status, id, currentStage, diagnostic);
                 return false;
             }

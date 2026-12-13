@@ -265,6 +265,115 @@
 </div></details><button class="button button-primary" type="submit">SAVE AI SETTINGS</button></form>
 <div class="ai-model-refresh">@if (Model.ProviderStatuses.Any(x => x.Configured)) { <form method="post" asp-page-handler="RefreshModels"><label><span class="sr-only">Provider to list models from</span><select asp-for="ModelListProvider">@foreach (var provider in Model.ProviderStatuses.Where(x => x.Configured)) { <option value="@provider.Id">@provider.DisplayName</option> }</select></label><button class="small-action" type="submit">LOAD MODEL IDS</button></form> } else { <span>Add a provider credential through deployment configuration to load model IDs.</span> }@if (Model.KqlValidatorEnabled) { <form method="post" asp-page-handler="TestKqlValidator"><button class="small-action" type="submit">TEST KQL VALIDATOR</button></form><span>Model list and KQL probe use configured endpoints without generating AI completions.</span> } else { <span>KQL validation is turned off (KqlValidator:Enabled=false).</span> }</div>
 <p class="form-footnote">Settings are saved in the local database. A stage override stores its provider and model as a pair; a blank override inherits the default pair. An analysis keeps the providers, models and efforts it started with across retries; a reanalysis uses the current settings.</p></section>
+<section id="ai-budget-settings" class="panel ai-budget-settings-panel">
+  <div class="panel-head">
+    <div>
+      <div class="eyebrow">COST GUARDRAILS &amp; PRICING</div>
+      <h2>AI budget caps &amp; model price table</h2>
+    </div>
+    <span class="api-key-status @(Model.CurrentBudgetStatus.IsPaused ? "is-missing" : Model.CurrentBudgetStatus.HasAnyCap ? "is-active" : "is-missing")">
+      @(Model.CurrentBudgetStatus.IsPaused ? "PAUSED · CAP REACHED" : Model.CurrentBudgetStatus.HasAnyCap ? "CAPS ACTIVE" : "NO CAPS SET")
+    </span>
+  </div>
+  <div class="ai-budget-summary-bar">
+    <div class="ai-budget-summary-stats">
+      <span>TODAY (UTC): <strong>@Model.CurrentBudgetStatus.DailyTokens.ToString("N0")</strong> tokens · <strong>@InsightsModel.FormatCostEstimate(Model.CurrentBudgetStatus.DailyCostUsd)</strong> est.</span>
+      <span>MONTH (UTC): <strong>@Model.CurrentBudgetStatus.MonthlyTokens.ToString("N0")</strong> tokens · <strong>@InsightsModel.FormatCostEstimate(Model.CurrentBudgetStatus.MonthlyCostUsd)</strong> est.</span>
+    </div>
+    <a class="small-action" asp-page="/Insights" asp-fragment="ai-telemetry">VIEW FULL TELEMETRY ↗</a>
+  </div>
+  <form method="post" asp-page-handler="SaveAiBudget" asp-fragment="ai-budget-settings" class="ai-budget-form">
+    <div class="ai-budget-grid">
+      <label>Daily token cap (UTC)
+        <input asp-for="DailyTokenCapInput" type="number" min="0" step="1" placeholder="Unlimited" />
+        <small>Total tokens per UTC day (0 or blank = unlimited).</small>
+      </label>
+      <label>Monthly token cap (UTC)
+        <input asp-for="MonthlyTokenCapInput" type="number" min="0" step="1" placeholder="Unlimited" />
+        <small>Total tokens per UTC month (0 or blank = unlimited).</small>
+      </label>
+      <label>Daily spend cap (USD)
+        <input asp-for="DailyCostCapInput" type="number" min="0" step="0.0001" placeholder="Unlimited" />
+        <small>Estimated USD per UTC day from the model price table.</small>
+      </label>
+      <label>Monthly spend cap (USD)
+        <input asp-for="MonthlyCostCapInput" type="number" min="0" step="0.0001" placeholder="Unlimited" />
+        <small>Estimated USD per UTC month from the model price table.</small>
+      </label>
+    </div>
+    <button class="button button-primary" type="submit">SAVE BUDGET CAPS</button>
+  </form>
+  <p class="form-footnote">When any cap is reached, background article analysis, scheduled briefings, and AI grouping pause cleanly. Browsing, IOC/detection review, exports, and manual AI overrides remain available. Environment/config caps (<code>AI:Budget:*</code>) apply until saved here.</p>
+  <div class="ai-pricing-section">
+    <div class="ai-pricing-head">
+      <div>
+        <div class="eyebrow">MODEL PRICE TABLE (ESTIMATED USD PER 1M TOKENS)</div>
+        <p class="form-footnote">Local / self-hosted models default to $0.00 automatically unless overridden below.</p>
+      </div>
+    </div>
+    <form method="post" asp-page-handler="SaveModelPrice" asp-fragment="ai-budget-settings" class="ai-pricing-form">
+      <label>Provider
+        <select asp-for="PriceProviderInput">
+          <option value="">Any provider</option>
+          <option value="@AiProviderIds.OpenAI">OpenAI</option>
+          <option value="@AiProviderIds.Local">Local / Self-Hosted</option>
+        </select>
+      </label>
+      <label>Model or prefix ID
+        <input asp-for="PriceModelInput" list="ai-model-options" maxlength="200" required placeholder="e.g. gpt-6-luna or llama3.1" />
+      </label>
+      <label>Input USD / 1M
+        <input asp-for="PriceInputPerMillionInput" type="number" min="0" max="10000" step="0.0001" required />
+      </label>
+      <label>Output USD / 1M
+        <input asp-for="PriceOutputPerMillionInput" type="number" min="0" max="10000" step="0.0001" required />
+      </label>
+      <div class="ai-pricing-actions">
+        <button class="button button-secondary" type="submit">SAVE MODEL RATE</button>
+      </div>
+    </form>
+    <div class="ai-price-table-wrap" role="region" aria-label="Configured model prices" tabindex="0">
+      <table class="ai-price-table">
+        <thead>
+          <tr>
+            <th scope="col">Provider</th>
+            <th scope="col">Model / prefix</th>
+            <th scope="col" class="num">Input / 1M</th>
+            <th scope="col" class="num">Output / 1M</th>
+            <th scope="col">Source</th>
+            <th scope="col" class="num">Action</th>
+          </tr>
+        </thead>
+        <tbody>
+          @foreach (var price in Model.EffectivePriceTable)
+          {
+            <tr>
+              <td>@(string.IsNullOrEmpty(price.Provider) ? "Any" : AiProviderIds.DisplayName(price.Provider))</td>
+              <td><code>@price.ModelPattern</code></td>
+              <td class="num">$@price.InputPerMillionUsd.ToString("0.####", System.Globalization.CultureInfo.InvariantCulture)</td>
+              <td class="num">$@price.OutputPerMillionUsd.ToString("0.####", System.Globalization.CultureInfo.InvariantCulture)</td>
+              <td>@(price.IsDefault ? (string.IsNullOrWhiteSpace(price.Note) ? "Built-in estimate" : price.Note) : "Custom override")</td>
+              <td class="num">
+                @if (!price.IsDefault)
+                {
+                  <form method="post" asp-page-handler="RemoveModelPrice" asp-fragment="ai-budget-settings">
+                    <input type="hidden" name="provider" value="@price.Provider" />
+                    <input type="hidden" name="modelPattern" value="@price.ModelPattern" />
+                    <button class="small-action danger-action" type="submit">REMOVE</button>
+                  </form>
+                }
+                else
+                {
+                  <span class="quiet-label">DEFAULT</span>
+                }
+              </td>
+            </tr>
+          }
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
 <section class="panel api-access-panel">
   <div class="panel-head">
     <div><div class="eyebrow">MACHINE ACCESS</div><h2>IOC API key</h2></div>

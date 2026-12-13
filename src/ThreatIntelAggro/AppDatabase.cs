@@ -171,6 +171,27 @@ public sealed class AppDatabase : IDisposable
                     ON notification_deliveries(status, id);
                 CREATE INDEX IF NOT EXISTS ix_notification_deliveries_channel_updated
                     ON notification_deliveries(channel_id, updated_utc DESC, id DESC);
+                CREATE TABLE IF NOT EXISTS ai_usage_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    occurred_utc TEXT NOT NULL,
+                    stage_key TEXT NOT NULL,
+                    stage_category TEXT NOT NULL,
+                    provider TEXT NOT NULL DEFAULT '',
+                    requested_model TEXT NOT NULL DEFAULT '',
+                    actual_model TEXT,
+                    input_tokens INTEGER NOT NULL DEFAULT 0,
+                    output_tokens INTEGER NOT NULL DEFAULT 0,
+                    total_tokens INTEGER NOT NULL DEFAULT 0,
+                    estimated_cost_usd REAL NOT NULL DEFAULT 0,
+                    pricing_matched INTEGER NOT NULL DEFAULT 0,
+                    article_id INTEGER REFERENCES articles(id) ON DELETE SET NULL,
+                    feed_id INTEGER REFERENCES feeds(id) ON DELETE SET NULL,
+                    feed_title TEXT,
+                    briefing_id INTEGER REFERENCES briefings(id) ON DELETE SET NULL,
+                    is_manual_override INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE INDEX IF NOT EXISTS ix_ai_usage_events_occurred ON ai_usage_events(occurred_utc DESC);
+                CREATE INDEX IF NOT EXISTS ix_ai_usage_events_stage ON ai_usage_events(stage_category, occurred_utc DESC);
                 """);
             // Upgrade databases created by earlier local builds.
             foreach (var migration in new[] {
@@ -191,7 +212,8 @@ public sealed class AppDatabase : IDisposable
                 "ALTER TABLE articles ADD COLUMN category_manual INTEGER NOT NULL DEFAULT 0",
                 "ALTER TABLE articles ADD COLUMN screenshot_data_url TEXT",
                 "ALTER TABLE articles ADD COLUMN screenshot_metadata_json TEXT",
-                "ALTER TABLE articles ADD COLUMN tlp TEXT NOT NULL DEFAULT 'TLP:CLEAR'"
+                "ALTER TABLE articles ADD COLUMN tlp TEXT NOT NULL DEFAULT 'TLP:CLEAR'",
+                "ALTER TABLE articles ADD COLUMN ai_manual_override INTEGER NOT NULL DEFAULT 0"
             }) { try { Exec(migration); } catch (InvalidOperationException e) when (e.Message.Contains("duplicate column", StringComparison.OrdinalIgnoreCase)) { } }
             Exec("""
                 CREATE TRIGGER IF NOT EXISTS group_override_insert AFTER INSERT ON article_group_overrides
@@ -244,7 +266,49 @@ public sealed class AppDatabase : IDisposable
                     ELSE 0 END;
                 INSERT OR IGNORE INTO app_settings(key,value) VALUES('ad_hoc_summary_backfill_v1','true');
                 """);
-            Exec("UPDATE articles SET ai_status='pending',ai_error=NULL WHERE ai_status='analyzing'");
+            Exec("""
+                SAVEPOINT ai_usage_backfill_sp;
+                INSERT INTO ai_usage_events(
+                    occurred_utc,stage_key,stage_category,provider,requested_model,actual_model,
+                    input_tokens,output_tokens,total_tokens,estimated_cost_usd,pricing_matched,
+                    article_id,feed_id,feed_title,briefing_id,is_manual_override
+                )
+                SELECT
+                    r.updated_utc,
+                    r.stage_key,
+                    CASE
+                        WHEN r.stage_key IN ('research','article-search-citations') THEN 'research'
+                        WHEN r.stage_key IN ('screenshot-extraction','article-analysis','article-analysis-evidence-repair','article-analysis-validation-repair') THEN 'article_analysis'
+                        WHEN r.stage_key IN ('detection-generation','detection-generation-evidence-repair','detection-generation-validation-repair') THEN 'detections'
+                        WHEN r.stage_key LIKE 'kql-repair-%' THEN 'kql_repair'
+                        WHEN r.stage_key='group-naming' THEN 'group_naming'
+                        WHEN r.stage_key='group-membership-review' THEN 'group_review'
+                        WHEN r.stage_key='briefing-generation' THEN 'briefings'
+                        ELSE r.stage_key
+                    END,
+                    COALESCE(NULLIF(r.provider,''),'openai'),
+                    COALESCE(r.requested_model,''),
+                    r.actual_model,
+                    COALESCE(r.input_tokens,0),
+                    COALESCE(r.output_tokens,0),
+                    COALESCE(r.input_tokens,0)+COALESCE(r.output_tokens,0),
+                    0,
+                    0,
+                    r.article_id,
+                    a.feed_id,
+                    COALESCE(NULLIF(f.title,''),a.feed_title),
+                    NULL,
+                    0
+                FROM analysis_responses r
+                JOIN articles a ON a.id=r.article_id
+                LEFT JOIN feeds f ON f.id=a.feed_id
+                WHERE NOT EXISTS (SELECT 1 FROM app_settings WHERE key='ai_usage_backfill_v1')
+                    AND r.status='completed'
+                    AND (r.input_tokens IS NOT NULL OR r.output_tokens IS NOT NULL);
+                INSERT OR IGNORE INTO app_settings(key,value) VALUES('ai_usage_backfill_v1','true');
+                RELEASE SAVEPOINT ai_usage_backfill_sp;
+                """);
+            Exec("UPDATE articles SET ai_status='pending',ai_error=NULL,ai_manual_override=0 WHERE ai_status='analyzing'");
         }
     }
 

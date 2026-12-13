@@ -1318,3 +1318,78 @@ h2 { margin: 3px 0 0; color: #dbe2e9; font: 700 16px var(--sans); letter-spacing
 @media (max-width: 650px) {
   .tlp-settings-form { padding: 6px 13px 14px; }
 }
+
+/* AI usage telemetry, budget caps, and pricing table */
+.budget-pause-banner { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 16px; margin-bottom: 16px; padding: 11px 15px; border: 1px solid #9e7328; background: #22190c; color: #f6d58e; font: 10px/1.5 var(--mono); }
+.budget-pause-copy { display: grid; gap: 3px; min-width: 0; flex: 1 1 320px; }
+.budget-pause-copy strong { color: #ffe09c; font-size: 11px; letter-spacing: .8px; }
+.budget-pause-copy span { color: #e2c588; overflow-wrap: anywhere; }
+.budget-pause-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex: 0 0 auto; }
+.budget-pause-actions .small-action { border-color: #9e7328; background: #191208; color: #f8d88f; }
+.budget-pause-actions .small-action:hover { border-color: #f6c453; color: #fff2cf; }
+
+.ai-telemetry-panel { margin-top: 15px; padding: 0 17px 14px; }
+.ai-telemetry-head { margin: 0 -17px; }
+.ai-telemetry-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ai-telemetry-controls a.insight-switch-btn { display: inline-flex; align-items: center; text-decoration: none; }
+.ai-telemetry-controls .small-action { height: 32px; min-height: 32px; }
+.ai-telemetry-summary-grid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 12px; padding: 14px 0 12px; }
+.ai-telemetry-card { min-width: 0; padding: 12px 14px; border: 1px solid #293640; background: #0b1117; display: grid; align-content: start; gap: 6px; }
+.ai-telemetry-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.ai-telemetry-label { color: #8796a3; font: 9px var(--mono); letter-spacing: .9px; }
+.ai-telemetry-cost { color: #8ad9e5; font: 700 11px var(--mono); }
+.ai-telemetry-cost small { color: #7e8d9a; font-weight: 400; }
+.ai-telemetry-value { color: #e5edf4; font: 700 24px/1.15 var(--sans); font-variant-numeric: tabular-nums; }
+.ai-telemetry-meta { color: #8f9dab; font: 10px/1.45 var(--mono); overflow-wrap: anywhere; }
+.ai-cap-note { color: #d8bb7d; font: 9px/1.45 var(--mono); overflow-wrap: anywhere; }
+.ai-breakdown-tabs { grid-template-columns: repeat(3,minmax(0,1fr)); border: 1px solid var(--line); }
+.ai-breakdown-panel[hidden] { display: none; }
+.ai-usage-table-wrap,.ai-price-table-wrap { max-width: 100%; margin-top: 10px; overflow-x: auto; border: 1px solid #293640; background: #0a1016; }
+.ai-usage-table,.ai-price-table { width: 100%; border-collapse: collapse; color: #c4cfd9; font: 10px/1.45 var(--mono); }
+.ai-usage-table th,.ai-usage-table td,.ai-price-table th,.ai-price-table td { padding: 8px 10px; border-bottom: 1px solid #202a34; text-align: left; vertical-align: middle; }
+.ai-usage-table th,.ai-price-table th { color: #83cbd6; background: #101820; font-size: 9px; text-transform: uppercase; letter-spacing: .7px; white-space: nowrap; }
+.ai-usage-table td.num,.ai-usage-table th.num,.ai-price-table td.num,.ai-price-table th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ai-usage-table tr:last-child td,.ai-price-table tr:last-child td { border-bottom: 0; }
+.ai-usage-name { color: #e2e8ee; font: 600 12px/1.35 var(--sans); overflow-wrap: anywhere; }
+.ai-usage-sub { color: #7e8b98; font: 9px/1.35 var(--mono); overflow-wrap: anywhere; }
+.ai-cost-cell { color: #a7e3ec; font-weight: 600; }
+.ai-unpriced-note,.ai-zero-note { display: block; color: #8492a0; font-size: 9px; }
+.ai-unpriced-note { color: #d8bb7d; }
+.ai-telemetry-panel > .insight-disclaimer { margin: 10px 0 0; }
+
+.ai-budget-settings-panel { padding-bottom: 16px; }
+.ai-budget-settings-panel .panel-head .eyebrow { color: #83d5e2; }
+.ai-budget-summary-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 14px; padding: 12px 17px; border-bottom: 1px solid var(--line); background: #0c1218; color: #9fb0be; font: 10px/1.45 var(--mono); }
+.ai-budget-summary-stats { display: flex; flex-wrap: wrap; gap: 8px 18px; }
+.ai-budget-summary-stats strong { color: #e5edf4; }
+.ai-budget-form { display: grid; gap: 12px; padding: 14px 17px 8px; }
+.ai-budget-grid { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); align-items: start; gap: 12px; }
+.ai-budget-grid label,.ai-pricing-form label { display: grid; align-content: start; gap: 5px; min-width: 0; color: #93a0ae; font: 9px var(--mono); }
+.ai-budget-grid input,.ai-pricing-form input,.ai-pricing-form select { width: 100%; min-width: 0; height: 34px; padding: 0 9px; border: 1px solid #303a46; border-radius: 0; background: #0b1016; color: #c2ccd6; font: 10px var(--mono); }
+.ai-budget-grid small { color: #71808d; font: 9px/1.45 var(--mono); text-transform: none; }
+.ai-budget-form .button { justify-self: start; }
+.ai-pricing-section { margin: 8px 17px 0; padding-top: 14px; border-top: 1px solid var(--line); }
+.ai-pricing-head .form-footnote { margin: 5px 0 10px; }
+.ai-pricing-form { display: grid; grid-template-columns: minmax(140px,.8fr) minmax(180px,1.4fr) repeat(2,minmax(110px,.6fr)) auto; align-items: end; gap: 10px; }
+.ai-pricing-actions { display: flex; align-items: center; }
+.ai-pricing-actions .button { height: 34px; min-height: 34px; white-space: nowrap; }
+.ai-price-table td form { margin: 0; display: inline-flex; }
+.ai-price-table code { color: #d5e2ea; overflow-wrap: anywhere; }
+
+@media (max-width: 1000px) {
+  .ai-telemetry-summary-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .ai-budget-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .ai-pricing-form { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .ai-pricing-actions { grid-column: 1/-1; justify-content: flex-start; }
+}
+@media (max-width: 650px) {
+  .ai-telemetry-panel { padding: 0 11px 12px; }
+  .ai-telemetry-head { margin: 0 -11px; }
+  .ai-telemetry-summary-grid,.ai-budget-grid,.ai-pricing-form { grid-template-columns: minmax(0,1fr); }
+  .ai-breakdown-tabs { grid-template-columns: minmax(0,1fr); }
+  .ai-breakdown-tabs .insight-subtab-btn { border-right: 0; border-bottom: 1px solid #222d38; }
+  .ai-breakdown-tabs .insight-subtab-btn:last-child { border-bottom: 0; }
+  .ai-budget-summary-bar { padding: 11px 13px; }
+  .ai-budget-form { padding: 12px 13px 6px; }
+  .ai-pricing-section { margin: 8px 13px 0; }
+}

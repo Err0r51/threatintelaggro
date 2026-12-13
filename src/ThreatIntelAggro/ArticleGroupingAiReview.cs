@@ -212,6 +212,11 @@ public sealed class ArticleGroupingAiReviewer(
                 if (decisionResult.Accepted) acceptedCount++;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+            catch (AiBudgetPausedException ex)
+            {
+                log.LogInformation("Optional AI grouping review paused by AI budget cap: {Reason}", ex.Message);
+                break;
+            }
             catch (Exception ex) when (ex is HttpRequestException or JsonException or InvalidOperationException or KeyNotFoundException or InvalidCastException or OperationCanceledException)
             {
                 log.LogWarning("Optional AI grouping review skipped candidate ({LeftId}, {RightId}): {Reason}",

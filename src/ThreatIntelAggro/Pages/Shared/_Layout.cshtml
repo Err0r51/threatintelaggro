@@ -1,10 +1,12 @@
 @inject ThreatIntelAggro.AppDatabase Database
 @inject ThreatIntelAggro.IocCountCache IocCountCache
+@inject ThreatIntelAggro.AiUsageService AiUsage
 @{
     var unreadCount = Database.ScalarInt("SELECT COUNT(*) FROM articles WHERE is_read=0");
     var draftCount = Database.ScalarInt("SELECT COUNT(*) FROM detections WHERE archived=0");
     var feedCount = Database.ScalarInt("SELECT COUNT(*) FROM feeds");
     var iocCount = IocCountCache.GetCount();
+    var budgetStatus = AiUsage.GetBudgetStatus();
 }
 <!DOCTYPE html>
 <html lang="en">
@@ -39,7 +41,22 @@
       @if (IocExclusionSettings.Get(Database, "diagnostics_visible") == "true") { <a class="console-tab diagnostics-tab @(ViewData["Title"]?.ToString() == "Diagnostics" ? "active" : "")" asp-page="/Diagnostics"><span class="tab-label desktop-only">DIAGNOSTICS</span><span class="tab-label mobile-only">LOGS</span></a> }
       <div class="tab-rule"></div>
     </nav>
-    <div class="console-content">@RenderBody()</div>
+    <div class="console-content">
+      @if (budgetStatus.IsPaused)
+      {
+        <aside class="budget-pause-banner" role="status" aria-live="polite">
+          <div class="budget-pause-copy">
+            <strong>AI BUDGET CAP REACHED · BACKGROUND QUEUE PAUSED</strong>
+            <span>@budgetStatus.SummaryText. Background queued analysis, scheduled briefings, and AI grouping are paused. Browsing, IOC/detection review, exports, and manual overrides remain active.</span>
+          </div>
+          <div class="budget-pause-actions">
+            <a class="small-action" asp-page="/Insights" asp-fragment="ai-telemetry">VIEW AI USAGE</a>
+            <a class="small-action" asp-page="/Settings" asp-fragment="ai-budget-settings">ADJUST CAPS</a>
+          </div>
+        </aside>
+      }
+      @RenderBody()
+    </div>
   </main>
 </div>
 <script nonce="@ViewContext.HttpContext.Items["CspNonce"]">

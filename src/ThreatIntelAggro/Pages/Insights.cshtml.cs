@@ -7,7 +7,7 @@ using System.Text.RegularExpressions;
 
 namespace ThreatIntelAggro.Pages;
 
-public sealed partial class InsightsModel(AppDatabase database) : PageModel
+public sealed partial class InsightsModel(AppDatabase database, AiUsageService? aiUsage = null, IConfiguration? configuration = null) : PageModel
 {
     public const int DefaultTreemapLimit = 30;
     private const double ChartLeft = 44d;
@@ -84,12 +84,25 @@ public sealed partial class InsightsModel(AppDatabase database) : PageModel
     public int ReportCoveragePercent => ScopedAnalyzedCount == 0 ? 0 : (int)Math.Round(100d * ArticleCount / ScopedAnalyzedCount);
 
     public string EntityDataJson { get; private set; } = "[]";
+    public string AiPeriod { get; private set; } = "month";
+    public AiUsageTelemetry AiTelemetry { get; private set; } = new(
+        "month",
+        "CURRENT MONTH (UTC)",
+        30,
+        new AiUsageTotals(0, 0, 0, 0, 0m, 0, 0),
+        new AiUsageTotals(0, 0, 0, 0, 0m, 0, 0),
+        new AiUsageTotals(0, 0, 0, 0, 0m, 0, 0),
+        new AiBudgetStatus(false, false, DateTimeOffset.UtcNow, 0, null, 0, null, 0m, null, 0m, null, []),
+        [],
+        [],
+        []);
 
-    public void OnGet(int days = 30, string? scope = null, bool followedOnly = false)
+    public void OnGet(int days = 30, string? scope = null, bool followedOnly = false, string? aiPeriod = null)
     {
         Days = days is 7 or 30 or 90 or 365 ? days : 30;
         Scope = scope is "critical" or "all" or "nondiscard" ? scope : "nondiscard";
         FollowedOnly = followedOnly;
+        AiPeriod = aiPeriod is "today" or "month" or "window" ? aiPeriod : "month";
 
         var now = DateTimeOffset.UtcNow;
         var currentStart = now.AddDays(-Days);
@@ -451,7 +464,29 @@ public sealed partial class InsightsModel(AppDatabase database) : PageModel
             inboxHref = InboxHrefFor(entity),
             graphHref = GraphHrefFor(entity.Name)
         }));
+
+        var usageService = aiUsage ?? new AiUsageService(database, configuration);
+        AiTelemetry = usageService.GetTelemetry(AiPeriod, Days);
     }
+
+    public string AiPeriodHref(string period) => Url?.Page("/Insights", null, new
+    {
+        days = Days,
+        scope = Scope,
+        followedOnly = FollowedOnly ? "true" : null,
+        aiPeriod = period
+    }, null, null, "ai-telemetry")
+        ?? $"/Insights?days={Days}&scope={Uri.EscapeDataString(Scope)}{(FollowedOnly ? "&followedOnly=true" : "")}&aiPeriod={Uri.EscapeDataString(period)}#ai-telemetry";
+
+    public static string FormatCostEstimate(decimal usd) => AiUsageService.FormatSpend(usd);
+
+    public static int CapPercent(long used, long? cap) => cap is > 0
+        ? (int)Math.Clamp(Math.Round(100d * used / cap.Value), 0, 100)
+        : 0;
+
+    public static int CapPercent(decimal used, decimal? cap) => cap is > 0m
+        ? (int)Math.Clamp(Math.Round((double)(100m * used / cap.Value)), 0, 100)
+        : 0;
 
     public string EntityKey(InsightEntity entity) => entity.IsOther ? "__other__" : EntityId(entity.CategoryKey, entity.Name);
     public string RelatedEntityKeysJson(InsightEntity entity) =>

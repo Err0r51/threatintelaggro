@@ -5,6 +5,7 @@
   const uiState = {
     viewMode: 'treemap',
     objTab: 'cves',
+    aiTab: 'stage',
     matrixPair: 'vi',
     activeSeries: new Set(['all', 'critical', 'novel', 'existing']),
     tailOpen: false
@@ -455,6 +456,25 @@
       });
     });
     syncObjTabs();
+
+    // Wire AI Telemetry breakdown tabs
+    function syncAiTabs() {
+      root.querySelectorAll('[data-ai-tab]').forEach(btn => {
+        const active = btn.dataset.aiTab === uiState.aiTab;
+        btn.classList.toggle('is-active', active);
+        btn.setAttribute('aria-selected', String(active));
+      });
+      root.querySelectorAll('[data-ai-panel]').forEach(panel => {
+        panel.hidden = panel.dataset.aiPanel !== uiState.aiTab;
+      });
+    }
+    root.querySelectorAll('[data-ai-tab]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        uiState.aiTab = btn.dataset.aiTab;
+        syncAiTabs();
+      });
+    });
+    syncAiTabs();
 
     // Wire Bipartite Matrix pair tabs + cell hover crosshairs
     const matrixReadout = root.querySelector('[data-matrix-readout]');

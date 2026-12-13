@@ -326,6 +326,7 @@ public sealed class BriefingService(AppDatabase database, IBriefingWriter writer
         var prompt = ResolvePrompt(IocExclusionSettings.Get(database, "briefing_prompt"));
         BriefingDraft draft;
         try { draft = await writer.WriteAsync(prompt, articles, detections, ct); }
+        catch (AiBudgetPausedException) { throw; }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             AnalysisDiagnostics.RecordBriefing(database, start, end, ex.Message, (ex as BriefingGenerationException)?.RawOutput);
@@ -456,7 +457,7 @@ public sealed class BriefingService(AppDatabase database, IBriefingWriter writer
         ReadArticles(briefing), GetDetections(briefing), GetIocs(briefing));
 }
 
-public sealed class BriefingScheduler(IServiceScopeFactory scopes, AppDatabase database, ILogger<BriefingScheduler> log) : BackgroundService
+public sealed class BriefingScheduler(IServiceScopeFactory scopes, AppDatabase database, ILogger<BriefingScheduler> log, AiUsageService? usageService = null) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -479,12 +480,23 @@ public sealed class BriefingScheduler(IServiceScopeFactory scopes, AppDatabase d
                     else { next = due >= today ? today : today.AddDays(-1); IocExclusionSettings.Set(database, "briefing_last_scheduled_end", next.AddDays(-1).ToString("O")); }
                     while (next <= due && !stoppingToken.IsCancellationRequested)
                     {
+                        var budget = (usageService ?? new AiUsageService(database)).GetBudgetStatus();
+                        if (budget.IsPaused)
+                        {
+                            log.LogInformation("Scheduled briefing paused by AI budget cap for {WindowEnd}: {Reason}", next, budget.SummaryText);
+                            break;
+                        }
                         try
                         {
                             using var scope = scopes.CreateScope();
                             var briefing = scope.ServiceProvider.GetRequiredService<BriefingService>();
                             if (briefing.HasInProgressAnalysis(next)) { log.LogDebug("Waiting for article analyses before generating briefing for {WindowEnd}", next); break; }
                             await briefing.GenerateAsync(next, stoppingToken);
+                        }
+                        catch (AiBudgetPausedException ex)
+                        {
+                            log.LogInformation("Scheduled briefing paused by AI budget cap for {WindowEnd}: {Reason}", next, ex.Message);
+                            break;
                         }
                         catch (Exception ex) when (ex is not OperationCanceledException) { log.LogError(ex, "Threat briefing generation failed for {WindowEnd}", next); break; }
                         IocExclusionSettings.Set(database, "briefing_last_scheduled_end", next.ToString("O")); next = next.AddDays(1);

@@ -55,6 +55,7 @@ public sealed class ManualJobs(IServiceScopeFactory scopes, ILogger<ManualJobs> 
                 }
                 else
                 {
+                    using var overrideScope = AiBudgetOverrideScope.Enter();
                     var count = await scope.ServiceProvider.GetRequiredService<BriefingService>().GenerateAsync(DateTimeOffset.UtcNow, stoppingToken);
                     result = new("complete", count == 0
                         ? "No applicable analyzed articles were found in the last 24 hours."

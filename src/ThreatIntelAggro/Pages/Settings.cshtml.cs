@@ -3,7 +3,7 @@ using Microsoft.AspNetCore.Mvc.RazorPages;
 
 namespace ThreatIntelAggro.Pages;
 
-public sealed class SettingsModel(AppDatabase database, AiModelSettingsService aiModelSettings, AiProviderRegistry aiProviders, BriefingService briefings, HomeFeedRoute? homeRoute = null, BackupManager? backups = null, IHttpClientFactory? httpClients = null, IConfiguration? configuration = null, NotificationSettingsService? notificationSettings = null, NotificationService? notificationService = null, TlpPolicyService? tlpPolicyService = null) : PageModel
+public sealed class SettingsModel(AppDatabase database, AiModelSettingsService aiModelSettings, AiProviderRegistry aiProviders, BriefingService briefings, HomeFeedRoute? homeRoute = null, BackupManager? backups = null, IHttpClientFactory? httpClients = null, IConfiguration? configuration = null, NotificationSettingsService? notificationSettings = null, NotificationService? notificationService = null, TlpPolicyService? tlpPolicyService = null, AiUsageService? aiUsage = null) : PageModel
 {
     public IReadOnlyList<Dictionary<string, string?>> BriefingFollows { get; private set; } = [];
     public IReadOnlyList<string> AvailableBriefingVendors { get; private set; } = [];
@@ -87,6 +87,19 @@ public sealed class SettingsModel(AppDatabase database, AiModelSettingsService a
     [BindProperty] public bool TlpRouteLocalInput { get; set; } = true;
     [BindProperty] public string TlpLocalModelInput { get; set; } = "";
     [BindProperty] public string TlpLocalEffortInput { get; set; } = "";
+    public AiBudgetSettings CurrentBudgetSettings { get; private set; } = new();
+    public AiBudgetStatus CurrentBudgetStatus { get; private set; } = new(false, false, DateTimeOffset.UtcNow, 0, null, 0, null, 0m, null, 0m, null, []);
+    public IReadOnlyList<AiModelPrice> EffectivePriceTable { get; private set; } = [];
+    public IReadOnlyList<AiModelPrice> CustomModelPrices { get; private set; } = [];
+    [BindProperty] public string? DailyTokenCapInput { get; set; }
+    [BindProperty] public string? MonthlyTokenCapInput { get; set; }
+    [BindProperty] public string? DailyCostCapInput { get; set; }
+    [BindProperty] public string? MonthlyCostCapInput { get; set; }
+    [BindProperty] public string PriceProviderInput { get; set; } = "";
+    [BindProperty] public string PriceModelInput { get; set; } = "";
+    [BindProperty] public string PriceInputPerMillionInput { get; set; } = "0";
+    [BindProperty] public string PriceOutputPerMillionInput { get; set; } = "0";
+    private AiUsageService UsageService => aiUsage ?? new AiUsageService(database, configuration);
 
     private bool StageOverridesEntered() => new[]
     {
@@ -266,6 +279,94 @@ public sealed class SettingsModel(AppDatabase database, AiModelSettingsService a
             Load(preserveAiInput: true);
             return Page();
         }
+    }
+
+    public IActionResult OnPostSaveAiBudget()
+    {
+        if (!TryParseOptionalLong(DailyTokenCapInput, out var dailyTokens) ||
+            !TryParseOptionalLong(MonthlyTokenCapInput, out var monthlyTokens))
+        {
+            Notice = "Enter valid non-negative whole numbers for token caps (leave blank or 0 to disable).";
+            Load(preserveBudgetInput: true);
+            return Page();
+        }
+        if (!TryParseOptionalDecimal(DailyCostCapInput, out var dailyCost) ||
+            !TryParseOptionalDecimal(MonthlyCostCapInput, out var monthlyCost))
+        {
+            Notice = "Enter valid non-negative USD amounts for spend caps (leave blank or 0 to disable).";
+            Load(preserveBudgetInput: true);
+            return Page();
+        }
+        try
+        {
+            UsageService.SaveBudgetSettings(new AiBudgetSettings(dailyTokens, monthlyTokens, dailyCost, monthlyCost));
+            Notice = "AI budget caps saved.";
+            return RedirectToPage(null, null, "ai-budget-settings");
+        }
+        catch (ArgumentException ex)
+        {
+            Notice = ex.ParamName is null ? ex.Message : ex.Message.Replace($" (Parameter '{ex.ParamName}')", "", StringComparison.Ordinal);
+            Load(preserveBudgetInput: true);
+            return Page();
+        }
+    }
+
+    public IActionResult OnPostSaveModelPrice()
+    {
+        const System.Globalization.NumberStyles DecimalStyle =
+            System.Globalization.NumberStyles.AllowDecimalPoint |
+            System.Globalization.NumberStyles.AllowLeadingWhite |
+            System.Globalization.NumberStyles.AllowTrailingWhite;
+        if (!decimal.TryParse((PriceInputPerMillionInput ?? "").Trim(), DecimalStyle, System.Globalization.CultureInfo.InvariantCulture, out var inputRate) ||
+            !decimal.TryParse((PriceOutputPerMillionInput ?? "").Trim(), DecimalStyle, System.Globalization.CultureInfo.InvariantCulture, out var outputRate))
+        {
+            Notice = "Enter valid numeric USD rates per 1M input and output tokens.";
+            Load();
+            return Page();
+        }
+        try
+        {
+            UsageService.SaveCustomPrice(PriceProviderInput, PriceModelInput, inputRate, outputRate);
+            Notice = $"Saved model price rate for {(PriceModelInput ?? "").Trim()}.";
+            return RedirectToPage(null, null, "ai-budget-settings");
+        }
+        catch (ArgumentException ex)
+        {
+            Notice = ex.ParamName is null ? ex.Message : ex.Message.Replace($" (Parameter '{ex.ParamName}')", "", StringComparison.Ordinal);
+            Load();
+            return Page();
+        }
+    }
+
+    public IActionResult OnPostRemoveModelPrice(string? provider, string? modelPattern)
+    {
+        UsageService.RemoveCustomPrice(provider, modelPattern);
+        Notice = $"Removed custom model price override for {(modelPattern ?? "").Trim()}.";
+        return RedirectToPage(null, null, "ai-budget-settings");
+    }
+
+    private static bool TryParseOptionalLong(string? raw, out long? value)
+    {
+        value = null;
+        if (string.IsNullOrWhiteSpace(raw)) return true;
+        if (!long.TryParse(raw.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var parsed) || parsed < 0)
+            return false;
+        value = parsed == 0 ? null : parsed;
+        return true;
+    }
+
+    private static bool TryParseOptionalDecimal(string? raw, out decimal? value)
+    {
+        value = null;
+        if (string.IsNullOrWhiteSpace(raw)) return true;
+        const System.Globalization.NumberStyles DecimalStyle =
+            System.Globalization.NumberStyles.AllowDecimalPoint |
+            System.Globalization.NumberStyles.AllowLeadingWhite |
+            System.Globalization.NumberStyles.AllowTrailingWhite;
+        if (!decimal.TryParse(raw.Trim(), DecimalStyle, System.Globalization.CultureInfo.InvariantCulture, out var parsed) || parsed < 0m)
+            return false;
+        value = parsed == 0m ? null : parsed;
+        return true;
     }
 
     public IActionResult OnPostCreateBackup()
@@ -573,7 +674,7 @@ public sealed class SettingsModel(AppDatabase database, AiModelSettingsService a
         return RedirectToPage();
     }
 
-    private void Load(bool preserveAiInput = false)
+    private void Load(bool preserveAiInput = false, bool preserveBudgetInput = false)
     {
         BriefingFollows = database.Query("SELECT * FROM briefing_follows ORDER BY kind,name COLLATE NOCASE");
         var available = briefings.AvailableByKind("vendor", "industry", "product");
@@ -669,6 +770,17 @@ public sealed class SettingsModel(AppDatabase database, AiModelSettingsService a
         TlpRouteLocalInput = CurrentTlpPolicy.RouteRestrictedToLocalAi;
         TlpLocalModelInput = CurrentTlpPolicy.LocalAiModel;
         TlpLocalEffortInput = CurrentTlpPolicy.LocalAiEffort;
+        CurrentBudgetSettings = UsageService.ReadBudgetSettings();
+        CurrentBudgetStatus = UsageService.GetBudgetStatus();
+        EffectivePriceTable = UsageService.ReadEffectivePriceTable();
+        CustomModelPrices = UsageService.ReadCustomPrices();
+        if (!preserveBudgetInput)
+        {
+            DailyTokenCapInput = CurrentBudgetSettings.DailyTokenCap?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "";
+            MonthlyTokenCapInput = CurrentBudgetSettings.MonthlyTokenCap?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "";
+            DailyCostCapInput = CurrentBudgetSettings.DailyCostCapUsd?.ToString("0.####", System.Globalization.CultureInfo.InvariantCulture) ?? "";
+            MonthlyCostCapInput = CurrentBudgetSettings.MonthlyCostCapUsd?.ToString("0.####", System.Globalization.CultureInfo.InvariantCulture) ?? "";
+        }
     }
 }
 

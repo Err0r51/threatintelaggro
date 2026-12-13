@@ -49,6 +49,7 @@ builder.Services.AddSingleton<ArticleFacetCache>();
 builder.Services.AddSingleton<ManualJobs>();
 builder.Services.AddHostedService(services => services.GetRequiredService<ManualJobs>());
 builder.Services.AddSingleton<AiModelSettingsService>();
+builder.Services.AddSingleton<AiUsageService>();
 builder.Services.AddSingleton<TlpPolicyService>();
 builder.Services.AddSingleton<ArticleGroupingService>();
 builder.Services.AddHttpClient(AiProviderRegistry.OpenAIHttpClientName, client => client.Timeout = Timeout.InfiniteTimeSpan)

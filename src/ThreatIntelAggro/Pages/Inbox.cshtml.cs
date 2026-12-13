@@ -332,14 +332,14 @@ public class InboxModel(AppDatabase database, AnalysisService analyzer, ArticleG
 
     public IActionResult OnPostAnalyze(long id, string? returnState, string? search, string? industry, string? vendor, string? mitre, string? threatActor, bool filtersOpen, string? category, string? sort, bool followedOnly = false, string? groupView = "articles", bool showIgnoredGroups = false, string? groupKey = null, bool kevOnly = false, string? minEpss = null)
     {
-        analyzer.QueueAnalysis(id);
+        analyzer.QueueAnalysis(id, manualOverride: true);
         if (IsAsyncAction) return new JsonResult(new { success = true });
         return RedirectToPage(new { state = returnState ?? "unread", search, industry, vendor, product = Product, mitre, threatActor, kevOnly = kevOnly ? true : (bool?)null, minEpss = NormalizeMinEpss(minEpss), filtersOpen, category, sort = NormalizeSort(sort), followedOnly, groupView, showIgnoredGroups, groupKey });
     }
 
     public IActionResult OnPostReanalyze(long id, string? returnState, string? search, string? industry, string? vendor, string? mitre, string? threatActor, bool filtersOpen, string? category, string? sort, bool followedOnly = false, string? groupView = "articles", bool showIgnoredGroups = false, string? groupKey = null, bool kevOnly = false, string? minEpss = null)
     {
-        analyzer.QueueReanalysis(id);
+        analyzer.QueueReanalysis(id, manualOverride: true);
         if (IsAsyncAction) return new JsonResult(new { success = true });
         return RedirectToPage(new { state = returnState ?? "unread", search, industry, vendor, product = Product, mitre, threatActor, kevOnly = kevOnly ? true : (bool?)null, minEpss = NormalizeMinEpss(minEpss), filtersOpen, category, sort = NormalizeSort(sort), followedOnly, groupView, showIgnoredGroups, groupKey });
     }
@@ -360,10 +360,10 @@ public class InboxModel(AppDatabase database, AnalysisService analyzer, ArticleG
                     break;
                 case "analyze":
                     var status = database.Query("SELECT ai_status FROM articles WHERE id=?", id).FirstOrDefault()?["ai_status"];
-                    if (status is "pending" or "failed" or "held") { analyzer.QueueAnalysis(id); changed++; }
+                    if (status is "pending" or "failed" or "held") { analyzer.QueueAnalysis(id, manualOverride: true); changed++; }
                     break;
                 case "reanalyze":
-                    if (analyzer.QueueReanalysis(id)) changed++;
+                    if (analyzer.QueueReanalysis(id, manualOverride: true)) changed++;
                     break;
             }
         }
@@ -477,7 +477,7 @@ public class InboxModel(AppDatabase database, AnalysisService analyzer, ArticleG
             var status = existing["ai_status"] ?? "pending";
             if (status == "failed")
             {
-                analyzer.QueueAnalysis(existingId);
+                analyzer.QueueAnalysis(existingId, manualOverride: true);
                 Notice = "This page is already in your inbox. Its failed analysis has been queued to retry.";
             }
             else
@@ -495,7 +495,7 @@ public class InboxModel(AppDatabase database, AnalysisService analyzer, ArticleG
         var now = DateTimeOffset.UtcNow.ToString("O");
         var feedTitle = uri is null ? "Ad hoc · Screenshot" : $"Ad hoc · {uri.Host}";
         var tlp = TlpLevels.IsValid(AdHocTlp) ? TlpLevels.Normalize(AdHocTlp) : TlpLevels.Clear;
-        database.Execute("INSERT INTO articles(feed_id,feed_title,title,url,summary,published_utc,first_seen_utc,ai_status,screenshot_data_url,tlp) VALUES(NULL,?,?,?,?,?,?,?,?,?)",
+        database.Execute("INSERT INTO articles(feed_id,feed_title,title,url,summary,published_utc,first_seen_utc,ai_status,screenshot_data_url,tlp,ai_manual_override) VALUES(NULL,?,?,?,?,?,?,?,?,?,1)",
             feedTitle, pageName, articleUrl, "Submitted for one-off analysis.", null, now, "pending", screenshotDataUrl, tlp);
         Notice = screenshotDataUrl is null ? $"Page added to your inbox ({tlp}) and analysis queued. Follow its progress below." : $"Screenshot added to your inbox ({tlp}). AI extraction and analysis are queued.";
         return RedirectToPage();

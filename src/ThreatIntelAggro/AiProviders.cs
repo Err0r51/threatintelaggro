@@ -278,6 +278,8 @@ public sealed record AiStageRequest(string StageKey, string Provider, string Mod
     /// <summary>Limit for each individual provider request.</summary>
     public TimeSpan RequestTimeout { get; init; } = TimeSpan.FromSeconds(90);
     public string Tlp { get; init; } = TlpLevels.Clear;
+    public AiUsageContext? UsageContext { get; init; }
+    public bool BypassBudget { get; init; }
 }
 
 public sealed record AiStageResult(string Text, string CitationsJson, string? ActualModel, long? InputTokens, long? OutputTokens);
@@ -287,7 +289,7 @@ public sealed record AiStageResult(string Text, string CitationsJson, string? Ac
 /// options, handles background mode and resume, maps errors, and extracts text, citations, usage and the actual model
 /// in one place. Stages with a persistence key are stored in <c>analysis_responses</c> exactly as before.
 /// </summary>
-public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, ILogger<AiStageRunner> log, TlpPolicyService? tlpPolicy = null)
+public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, ILogger<AiStageRunner> log, TlpPolicyService? tlpPolicy = null, AiUsageService? usageService = null)
 {
     private const int OutputLimitRetryTokens = 64000;
     private const int DefaultMaxOutputTokens = 32000;
@@ -295,9 +297,11 @@ public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, 
 
 
     private readonly TlpPolicyService _tlpPolicy = tlpPolicy ?? new TlpPolicyService(db);
+    private readonly AiUsageService _usage = usageService ?? new AiUsageService(db);
 
     public AiProviderRegistry Providers => providers;
     public TlpPolicyService TlpPolicy => _tlpPolicy;
+    public AiUsageService Usage => _usage;
 
     public Task<AiStageResult> RunAsync(AiStageRequest request, CancellationToken ct)
     {
@@ -314,12 +318,17 @@ public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, 
 
     private async Task<AiStageResult> RunOnceAsync(AiStageRequest request, CancellationToken ct)
     {
+        EnsureWithinBudget(request);
         var client = providers.GetChatClient(request.Provider, request.Model);
         var cap = request.MaxOutputTokens ?? providers.ConfiguredMaxOutputTokens(request.Provider) ?? DefaultMaxOutputTokens;
         var (response, rawBody) = await SendAsync(request, token => client.GetResponseAsync(Messages(request), Options(request, cap, background: false), token), ct);
         var state = ResponseState.From(response, rawBody);
         if (state.Status is "failed" or "cancelled" or "incomplete")
+        {
+            if (HasRecordedUsage(response)) RecordUsage(request, response);
             throw new InvalidOperationException(FailureMessage(response, state, request));
+        }
+        RecordUsage(request, response);
         var text = response.Text;
         if (string.IsNullOrWhiteSpace(text))
             throw new AiProviderException($"AI provider '{request.Provider}' returned no output for stage '{request.StageKey}'.", null, string.IsNullOrEmpty(rawBody) ? null : rawBody);
@@ -354,6 +363,7 @@ public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, 
             }
         }
 
+        EnsureWithinBudget(request);
         var configuredCap = providers.ConfiguredMaxOutputTokens(request.Provider);
         var cap = maxOutputTokensOverride ?? request.MaxOutputTokens ?? configuredCap ?? DefaultMaxOutputTokens;
         db.Execute("""
@@ -450,6 +460,7 @@ public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, 
         var (articleId, stageKey) = (request.Persistence!.ArticleId, request.StageKey);
         if (state.Status == "completed")
         {
+            RecordUsage(request, response);
             var result = response.Text;
             if (string.IsNullOrEmpty(result))
                 throw new InvalidOperationException(NoOutputMessage(request.Provider));
@@ -458,11 +469,38 @@ public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, 
             db.Execute("UPDATE analysis_responses SET status='completed',actual_model=COALESCE(?,actual_model),result_text=?,search_citations_json=?,error=NULL,input_tokens=?,output_tokens=?,updated_utc=? WHERE article_id=? AND stage_key=?", response.ModelId, result, citations, input, output, Now(), articleId, stageKey);
             return new AiStageResult(result, citations, response.ModelId, input, output);
         }
+        if (HasRecordedUsage(response)) RecordUsage(request, response);
         var reachedOutputLimit = response.FinishReason == ChatFinishReason.Length;
         var error = FailureMessage(response, state, request);
         db.Execute("UPDATE analysis_responses SET status='failed',error=?,updated_utc=? WHERE article_id=? AND stage_key=?", error, Now(), articleId, stageKey);
         if (reachedOutputLimit) throw new MaxOutputTokensException(error);
         throw new InvalidOperationException(error);
+    }
+
+    private void EnsureWithinBudget(AiStageRequest request)
+    {
+        if (request.BypassBudget || AiBudgetOverrideScope.IsActive) return;
+        var budget = _usage.GetBudgetStatus();
+        if (budget.IsPaused)
+            throw new AiBudgetPausedException($"Background AI paused: {budget.SummaryText}", budget);
+    }
+
+    private static bool HasRecordedUsage(ChatResponse response) =>
+        (response.Usage?.InputTokenCount ?? 0) > 0 || (response.Usage?.OutputTokenCount ?? 0) > 0;
+
+    private void RecordUsage(AiStageRequest request, ChatResponse response)
+    {
+        var context = request.UsageContext ?? (request.Persistence is { ArticleId: var articleId }
+            ? new AiUsageContext(ArticleId: articleId, IsManualOverride: request.BypassBudget || AiBudgetOverrideScope.IsActive)
+            : null);
+        _usage.RecordEvent(
+            request.StageKey,
+            request.Provider,
+            request.Model,
+            response.ModelId,
+            response.Usage?.InputTokenCount ?? 0,
+            response.Usage?.OutputTokenCount ?? 0,
+            context);
     }
 
     // Every message names the stage's provider; none carries the provider's endpoint or raw exception text.
