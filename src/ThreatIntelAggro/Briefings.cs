@@ -544,8 +544,13 @@ public static class BriefingExport
         return text.ToString();
     }
 
-    internal static Uri? PublicLink(string? value) =>
-        Uri.TryCreate(value, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" && uri.UserInfo.Length == 0 ? uri : null;
+    public static Uri? PublicLink(string? value) =>
+        Uri.TryCreate(value, UriKind.Absolute, out var uri) &&
+        uri.Scheme is "http" or "https" &&
+        uri.UserInfo.Length == 0 &&
+        !AdHocDocumentParser.IsSyntheticUrl(uri.AbsoluteUri)
+            ? uri
+            : null;
 
     private static string MarkdownText(string? value)
     {

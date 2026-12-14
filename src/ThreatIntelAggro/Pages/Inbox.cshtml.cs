@@ -7,8 +7,8 @@ namespace ThreatIntelAggro.Pages;
 
 public sealed record InboxArticleGroup(ArticleGroup Group, IReadOnlyList<Dictionary<string, string?>> MatchingMembers, int TotalMatchingCount = 0);
 
-[RequestSizeLimit(12_000_000)]
-[RequestFormLimits(MultipartBodyLengthLimit = 12_000_000)]
+[RequestSizeLimit(22_000_000)]
+[RequestFormLimits(MultipartBodyLengthLimit = 22_000_000)]
 public class InboxModel(AppDatabase database, AnalysisService analyzer, ArticleGroupingService? grouping = null, ArticleFacetCache? facetCache = null) : PageModel
 {
     public IReadOnlyList<Dictionary<string, string?>> Articles { get; private set; } = [];
@@ -65,9 +65,25 @@ public class InboxModel(AppDatabase database, AnalysisService analyzer, ArticleG
     [BindProperty(SupportsGet = true)] public string GroupView { get; set; } = "";
     [BindProperty(SupportsGet = true)] public string? GroupKey { get; set; }
     [BindProperty(SupportsGet = true)] public bool ShowIgnoredGroups { get; set; }
-    [BindProperty] public string AdHocUrl { get; set; } = "";
-    [BindProperty] public IFormFile? AdHocImage { get; set; }
-    [BindProperty] public string AdHocTlp { get; set; } = TlpLevels.Clear;
+    [BindProperty] public string? AdHocUrl { get; set; }
+    [BindProperty] public IFormFile? AdHocFile { get; set; }
+    [BindProperty] public string? AdHocTitle { get; set; }
+    [BindProperty] public string? AdHocSourceLabel { get; set; }
+    [BindProperty] public string? AdHocRawText { get; set; }
+    [BindProperty] public string? AdHocTlp { get; set; } = TlpLevels.Clear;
+
+    public bool AdHocPasteOpen =>
+        !string.IsNullOrWhiteSpace(AdHocRawText) ||
+        HasModelError(nameof(AdHocRawText));
+
+    public bool AdHocMetadataOpen =>
+        !string.IsNullOrWhiteSpace(AdHocTitle) ||
+        !string.IsNullOrWhiteSpace(AdHocSourceLabel) ||
+        HasModelError(nameof(AdHocTitle)) ||
+        HasModelError(nameof(AdHocSourceLabel));
+
+    private bool HasModelError(string key) =>
+        ModelState.TryGetValue(key, out var entry) && entry.Errors.Count > 0;
     [BindProperty] public List<long> SelectedIds { get; set; } = [];
 
     private bool IsAsyncAction => HttpContext is not null && Request.Headers.XRequestedWith.ToString() == "XMLHttpRequest";
@@ -412,93 +428,212 @@ public class InboxModel(AppDatabase database, AnalysisService analyzer, ArticleG
     public async Task<IActionResult> OnPostAdHocAnalyze(CancellationToken cancellationToken)
     {
         AdHocUrl = (AdHocUrl ?? "").Trim();
+        AdHocTitle = (AdHocTitle ?? "").Trim();
+        AdHocSourceLabel = (AdHocSourceLabel ?? "").Trim();
+        AdHocRawText = AdHocRawText ?? "";
+
+        var hasUrl = AdHocUrl.Length > 0;
+        var hasFile = AdHocFile is not null;
+        var hasRawText = !string.IsNullOrWhiteSpace(AdHocRawText);
+
+        if (!hasUrl && !hasFile && !hasRawText)
+        {
+            ModelState.AddModelError(nameof(AdHocUrl), "Enter a public post URL, choose a file, or paste report text.");
+            await OnGetAsync(cancellationToken);
+            return Page();
+        }
+
+        if (hasRawText && (hasUrl || hasFile))
+        {
+            ModelState.AddModelError(nameof(AdHocRawText), "Submit pasted text by itself, without a URL or file upload.");
+            await OnGetAsync(cancellationToken);
+            return Page();
+        }
+
+        var tlp = TlpLevels.IsValid(AdHocTlp) ? TlpLevels.Normalize(AdHocTlp) : TlpLevels.Clear;
+        var now = DateTimeOffset.UtcNow.ToString("O");
+
+        if (hasRawText)
+        {
+            var textResult = AdHocDocumentParser.NormalizeRawText(AdHocTitle, AdHocSourceLabel, AdHocRawText);
+            if (!textResult.Success)
+            {
+                ModelState.AddModelError(nameof(AdHocRawText), textResult.ErrorMessage!);
+                await OnGetAsync(cancellationToken);
+                return Page();
+            }
+
+            var duplicateResult = CheckExistingAdHoc(textResult.SyntheticUrl!, "This report text is already");
+            if (duplicateResult is not null) return duplicateResult;
+
+            database.Execute(
+                "INSERT INTO articles(feed_id,feed_title,title,url,summary,published_utc,first_seen_utc,ai_status,content_text,tlp,ai_manual_override) VALUES(NULL,?,?,?,?,?,?,?,?,?,1)",
+                textResult.FeedTitle!, textResult.Title!, textResult.SyntheticUrl!, "Submitted for one-off analysis.", null, now, "pending", textResult.ContentText!, tlp);
+            Notice = $"Report text added to your inbox ({tlp}) and analysis queued. Follow its progress below.";
+            return RedirectToPage();
+        }
+
         Uri? uri = null;
-        if (AdHocUrl.Length > 0 && (AdHocUrl.Length > 2048 || !Uri.TryCreate(AdHocUrl, UriKind.Absolute, out uri) || uri.Scheme is not ("https" or "http") || !string.IsNullOrEmpty(uri.UserInfo)))
+        if (hasUrl && (AdHocUrl.Length > 2048 || !Uri.TryCreate(AdHocUrl, UriKind.Absolute, out uri) || uri.Scheme is not ("https" or "http") || !string.IsNullOrEmpty(uri.UserInfo)))
         {
             ModelState.AddModelError(nameof(AdHocUrl), "Enter a valid public HTTP or HTTPS website URL.");
             await OnGetAsync(cancellationToken);
             return Page();
         }
 
-        if ((AdHocImage is null || AdHocImage.Length == 0) && AdHocUrl.Length == 0)
-        {
-            ModelState.AddModelError(nameof(AdHocUrl), "Enter a public post URL or choose a screenshot.");
-            await OnGetAsync(cancellationToken);
-            return Page();
-        }
-
         string? screenshotDataUrl = null;
         string? screenshotHash = null;
-        if (AdHocImage is { Length: > 0 } image)
+        if (AdHocFile is { } file)
         {
-            if (image.Length > 8_000_000)
+            if (file.Length == 0)
             {
-                ModelState.AddModelError(nameof(AdHocImage), "Choose an image smaller than 8 MB.");
+                ModelState.AddModelError(nameof(AdHocFile), "The uploaded file is empty.");
                 await OnGetAsync(cancellationToken);
                 return Page();
             }
 
-            var bytes = new byte[image.Length];
-            await using (var stream = image.OpenReadStream())
+            if (file.Length > AdHocDocumentParser.MaxPdfBytes)
             {
-                var offset = 0;
-                while (offset < bytes.Length)
-                {
-                    var read = await stream.ReadAsync(bytes.AsMemory(offset), cancellationToken);
-                    if (read == 0) break;
-                    offset += read;
-                }
-                if (offset != bytes.Length)
-                {
-                    ModelState.AddModelError(nameof(AdHocImage), "The uploaded image could not be read completely.");
-                    await OnGetAsync(cancellationToken);
-                    return Page();
-                }
+                ModelState.AddModelError(nameof(AdHocFile), "Choose a file smaller than 20 MB.");
+                await OnGetAsync(cancellationToken);
+                return Page();
+            }
+
+            var bytes = await ReadFormFileBytesAsync(file, cancellationToken);
+            if (bytes is null)
+            {
+                ModelState.AddModelError(nameof(AdHocFile), "The uploaded file could not be read completely.");
+                await OnGetAsync(cancellationToken);
+                return Page();
             }
 
             var mediaType = DetectImageMediaType(bytes);
-            if (mediaType is null)
+            if (mediaType is not null)
             {
-                ModelState.AddModelError(nameof(AdHocImage), "Choose a PNG, JPEG, or WebP image.");
+                if (bytes.Length > 8_000_000)
+                {
+                    ModelState.AddModelError(nameof(AdHocFile), "Choose an image smaller than 8 MB.");
+                    await OnGetAsync(cancellationToken);
+                    return Page();
+                }
+
+                screenshotHash = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+                screenshotDataUrl = $"data:{mediaType};base64,{Convert.ToBase64String(bytes)}";
+            }
+            else if (AdHocDocumentParser.HasPdfMagicBytes(bytes) || string.Equals(Path.GetExtension(file.FileName), ".pdf", StringComparison.OrdinalIgnoreCase))
+            {
+                if (hasUrl)
+                {
+                    ModelState.AddModelError(nameof(AdHocUrl), "Post URL can only be combined with an image screenshot, not a PDF or text document.");
+                    await OnGetAsync(cancellationToken);
+                    return Page();
+                }
+
+                var pdfResult = AdHocDocumentParser.ExtractPdf(bytes, file.FileName);
+                if (!pdfResult.Success)
+                {
+                    ModelState.AddModelError(nameof(AdHocFile), pdfResult.ErrorMessage!);
+                    await OnGetAsync(cancellationToken);
+                    return Page();
+                }
+
+                var duplicateResult = CheckExistingAdHoc(pdfResult.SyntheticUrl!, "This PDF is already");
+                if (duplicateResult is not null) return duplicateResult;
+
+                var pdfTitle = AdHocDocumentParser.CleanTitle(AdHocTitle, pdfResult.Title!);
+                var pdfFeedTitle = AdHocDocumentParser.BuildFeedTitle(AdHocSourceLabel, "PDF report");
+
+                database.Execute(
+                    "INSERT INTO articles(feed_id,feed_title,title,url,summary,published_utc,first_seen_utc,ai_status,content_text,tlp,ai_manual_override) VALUES(NULL,?,?,?,?,?,?,?,?,?,1)",
+                    pdfFeedTitle, pdfTitle, pdfResult.SyntheticUrl!, "Submitted for one-off analysis.", null, now, "pending", pdfResult.ContentText!, tlp);
+                Notice = pdfResult.WasTruncated
+                    ? string.Format(System.Globalization.CultureInfo.InvariantCulture, "PDF added to your inbox ({0}; {1} pages extracted, truncated at {2:N0} characters) and analysis queued.", tlp, pdfResult.PageCount, AdHocDocumentParser.MaxContentChars)
+                    : $"PDF added to your inbox ({tlp}; {pdfResult.PageCount} {(pdfResult.PageCount == 1 ? "page" : "pages")} extracted) and analysis queued.";
+                return RedirectToPage();
+            }
+            else if (AdHocDocumentParser.IsTextDocumentFileName(file.FileName))
+            {
+                if (hasUrl)
+                {
+                    ModelState.AddModelError(nameof(AdHocUrl), "Post URL can only be combined with an image screenshot, not a PDF or text document.");
+                    await OnGetAsync(cancellationToken);
+                    return Page();
+                }
+
+                var textFileResult = AdHocDocumentParser.ExtractTextFile(bytes, file.FileName, AdHocTitle, AdHocSourceLabel);
+                if (!textFileResult.Success)
+                {
+                    ModelState.AddModelError(nameof(AdHocFile), textFileResult.ErrorMessage!);
+                    await OnGetAsync(cancellationToken);
+                    return Page();
+                }
+
+                var duplicateResult = CheckExistingAdHoc(textFileResult.SyntheticUrl!, "This document is already");
+                if (duplicateResult is not null) return duplicateResult;
+
+                database.Execute(
+                    "INSERT INTO articles(feed_id,feed_title,title,url,summary,published_utc,first_seen_utc,ai_status,content_text,tlp,ai_manual_override) VALUES(NULL,?,?,?,?,?,?,?,?,?,1)",
+                    textFileResult.FeedTitle!, textFileResult.Title!, textFileResult.SyntheticUrl!, "Submitted for one-off analysis.", null, now, "pending", textFileResult.ContentText!, tlp);
+                Notice = $"Document added to your inbox ({tlp}) and analysis queued. Follow its progress below.";
+                return RedirectToPage();
+            }
+            else
+            {
+                ModelState.AddModelError(nameof(AdHocFile), "Choose a PNG, JPEG, WebP, PDF, Markdown (.md), or text (.txt) file.");
                 await OnGetAsync(cancellationToken);
                 return Page();
             }
-            screenshotHash = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
-            screenshotDataUrl = $"data:{mediaType};base64,{Convert.ToBase64String(bytes)}";
         }
 
         var articleUrl = uri is not null
             ? uri.GetComponents(UriComponents.HttpRequestUrl, UriFormat.UriEscaped)
             : $"https://screenshot.invalid/{screenshotHash}";
-        var existing = database.Query("SELECT id,ai_status FROM articles WHERE url=? ORDER BY id DESC LIMIT 1", articleUrl).FirstOrDefault();
-        if (existing is not null)
-        {
-            var existingId = long.Parse(existing["id"]!);
-            var status = existing["ai_status"] ?? "pending";
-            if (status == "failed")
-            {
-                analyzer.QueueAnalysis(existingId, manualOverride: true);
-                Notice = "This page is already in your inbox. Its failed analysis has been queued to retry.";
-            }
-            else
-            {
-                Notice = status == "analyzed"
-                    ? "This page is already analyzed in your inbox; no duplicate analysis was queued."
-                    : "This page is already in your inbox and its analysis is queued or in progress.";
-            }
-            return RedirectToPage();
-        }
+        var existingRedirect = CheckExistingAdHoc(articleUrl, "This page is already");
+        if (existingRedirect is not null) return existingRedirect;
 
         var pageName = uri is null ? "Social post screenshot" : Uri.UnescapeDataString(uri.Segments.LastOrDefault()?.Trim('/') ?? "");
         if (string.IsNullOrWhiteSpace(pageName)) pageName = uri?.Host ?? "Social post screenshot";
         if (pageName.Length > 400) pageName = pageName[..400];
-        var now = DateTimeOffset.UtcNow.ToString("O");
         var feedTitle = uri is null ? "Ad hoc · Screenshot" : $"Ad hoc · {uri.Host}";
-        var tlp = TlpLevels.IsValid(AdHocTlp) ? TlpLevels.Normalize(AdHocTlp) : TlpLevels.Clear;
         database.Execute("INSERT INTO articles(feed_id,feed_title,title,url,summary,published_utc,first_seen_utc,ai_status,screenshot_data_url,tlp,ai_manual_override) VALUES(NULL,?,?,?,?,?,?,?,?,?,1)",
             feedTitle, pageName, articleUrl, "Submitted for one-off analysis.", null, now, "pending", screenshotDataUrl, tlp);
         Notice = screenshotDataUrl is null ? $"Page added to your inbox ({tlp}) and analysis queued. Follow its progress below." : $"Screenshot added to your inbox ({tlp}). AI extraction and analysis are queued.";
         return RedirectToPage();
+    }
+
+    private IActionResult? CheckExistingAdHoc(string articleUrl, string prefix)
+    {
+        var existing = database.Query("SELECT id,ai_status FROM articles WHERE url=? ORDER BY id DESC LIMIT 1", articleUrl).FirstOrDefault();
+        if (existing is null) return null;
+
+        var existingId = long.Parse(existing["id"]!);
+        var status = existing["ai_status"] ?? "pending";
+        if (status == "failed")
+        {
+            analyzer.QueueAnalysis(existingId, manualOverride: true);
+            Notice = $"{prefix} in your inbox. Its failed analysis has been queued to retry.";
+        }
+        else
+        {
+            Notice = status == "analyzed"
+                ? $"{prefix} analyzed in your inbox; no duplicate analysis was queued."
+                : $"{prefix} in your inbox and its analysis is queued or in progress.";
+        }
+        return RedirectToPage();
+    }
+
+    private static async Task<byte[]?> ReadFormFileBytesAsync(IFormFile file, CancellationToken cancellationToken)
+    {
+        var bytes = new byte[file.Length];
+        await using var stream = file.OpenReadStream();
+        var offset = 0;
+        while (offset < bytes.Length)
+        {
+            var read = await stream.ReadAsync(bytes.AsMemory(offset), cancellationToken);
+            if (read == 0) break;
+            offset += read;
+        }
+        return offset == bytes.Length ? bytes : null;
     }
 
     private static string? DetectImageMediaType(byte[] bytes)

@@ -227,7 +227,12 @@ public sealed class AnalysisService(HttpClient http, SafePublicFetcher fetcher, 
                 }
                 var articleSearchContent = articleFetched ? "" : string.Join("\n\n", searchExcerpts.Where(x => SameUrl(x.Url, articleUrl)).Select(x => x.Content));
                 var articleInspectionStatus = articleFetched ? "fetched" : articleSearchContent.Length > 0 ? "search_excerpt" : "inaccessible";
-                var articleSource = new JsonObject { ["source_id"] = "src_article", ["title"] = row["title"], ["url"] = articleUrl, ["kind"] = !string.IsNullOrWhiteSpace(screenshotDataUrl) ? "screenshot" : "original", ["inspection_status"] = articleInspectionStatus, ["content"] = articleFetched ? body : articleSearchContent };
+                var articleKind = !string.IsNullOrWhiteSpace(screenshotDataUrl)
+                    ? "screenshot"
+                    : AdHocDocumentParser.IsSyntheticUrl(articleUrl)
+                        ? "document"
+                        : "original";
+                var articleSource = new JsonObject { ["source_id"] = "src_article", ["title"] = row["title"], ["url"] = articleUrl, ["kind"] = articleKind, ["inspection_status"] = articleInspectionStatus, ["content"] = articleFetched ? body : articleSearchContent };
                 var allSources = new JsonArray(articleSource);
                 var sourceByUrl = new Dictionary<string, JsonObject>(StringComparer.Ordinal) { [SourceUrlKey(articleUrl)] = articleSource };
                 if (!articleFetched && !string.IsNullOrWhiteSpace(row["summary"]) &&

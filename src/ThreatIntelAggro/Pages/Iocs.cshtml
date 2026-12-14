@@ -53,7 +53,7 @@
       var defanged = Model.DefangedValue(ioc);
       var exclusionRule = Model.ExclusionCandidate(ioc);
     }
-    <div class="ioc-links"><button class="small-action" type="button" data-copy-value="@rawValue">COPY</button>@if (!string.Equals(defanged, rawValue, StringComparison.Ordinal)) { <button class="small-action" type="button" data-copy-value="@defanged">COPY DEFANGED</button> }<a class="small-action ioc-article-link" href="@ioc.ArticleUrl" target="_blank" rel="noopener noreferrer">@ioc.ArticleTitle ↗</a>@if (Model.VirusTotalUrl(ioc) is string vtUrl) { <a class="small-action" href="@vtUrl" target="_blank" rel="noopener noreferrer">OPEN IN VIRUSTOTAL ↗</a> }</div>
+    <div class="ioc-links"><button class="small-action" type="button" data-copy-value="@rawValue">COPY</button>@if (!string.Equals(defanged, rawValue, StringComparison.Ordinal)) { <button class="small-action" type="button" data-copy-value="@defanged">COPY DEFANGED</button> }@if (AdHocDocumentParser.IsSyntheticUrl(ioc.ArticleUrl)) { <span class="small-action ioc-article-link">@ioc.ArticleTitle</span> } else { <a class="small-action ioc-article-link" href="@ioc.ArticleUrl" target="_blank" rel="noopener noreferrer">@ioc.ArticleTitle ↗</a> }@if (Model.VirusTotalUrl(ioc) is string vtUrl) { <a class="small-action" href="@vtUrl" target="_blank" rel="noopener noreferrer">OPEN IN VIRUSTOTAL ↗</a> }</div>
    </div>
    <div class="ioc-confidence">
     <div class="ioc-status-line"><span class="ioc-approval @(actionable ? (ioc.Approved ? "approved" : "pending") : "pending")">@(actionable ? (ioc.Approved ? "APPROVED" : "NEEDS APPROVAL") : "CONTEXT ONLY")</span></div>
