@@ -7,12 +7,15 @@ public sealed record BackupFile(string Path, string Sha256);
 public sealed record BackupManifest(string Generator, int Version, DateTimeOffset CreatedUtc, BackupFile[] Files);
 public sealed record BackupSummary(int Count, DateTimeOffset? LatestUtc, string Directory);
 
-public sealed class BackupManager(AppDatabase database, IWebHostEnvironment environment)
+public sealed class BackupManager(AppDatabase database, IWebHostEnvironment environment, string? dataDirectory = null)
 {
     private const string Generator = "ThreatIntelAggro";
     private static readonly JsonSerializerOptions Options = new() { WriteIndented = true };
     private readonly object _gate = new();
-    private readonly string _dataDirectory = Environment.GetEnvironmentVariable("AGGRO_DATA_DIR") ?? Path.Combine(environment.ContentRootPath, "App_Data");
+    private readonly string _dataDirectory = dataDirectory
+        ?? (string.IsNullOrEmpty(database.DataDirectory)
+            ? Environment.GetEnvironmentVariable("AGGRO_DATA_DIR") ?? Path.Combine(environment.ContentRootPath, "App_Data")
+            : database.DataDirectory);
     public string BackupDirectory => Path.Combine(_dataDirectory, "backups");
 
     public BackupSummary GetSummary()

@@ -90,13 +90,11 @@ public sealed class SecurityAndIocTests
     {
         private readonly string _directory;
         private readonly AppDatabase _database;
-        private readonly string? _priorDataDirectory;
 
-        private TestDatabase(string directory, AppDatabase database, string? priorDataDirectory)
+        private TestDatabase(string directory, AppDatabase database)
         {
             _directory = directory;
             _database = database;
-            _priorDataDirectory = priorDataDirectory;
         }
 
         public AppDatabase Database => _database;
@@ -105,32 +103,24 @@ public sealed class SecurityAndIocTests
         {
             var directory = Path.Combine(Path.GetTempPath(), "ThreatIntelAggro.Tests", Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(directory);
-            var prior = Environment.GetEnvironmentVariable("AGGRO_DATA_DIR");
-            Environment.SetEnvironmentVariable("AGGRO_DATA_DIR", directory);
             try
             {
                 var environment = WebApplication.CreateBuilder(new WebApplicationOptions { ContentRootPath = directory }).Environment;
-                var database = new AppDatabase(environment);
+                var database = new AppDatabase(environment, directory);
                 database.Initialize();
-                return new TestDatabase(directory, database, prior);
+                return new TestDatabase(directory, database);
             }
             catch
             {
-                Environment.SetEnvironmentVariable("AGGRO_DATA_DIR", prior);
-                Directory.Delete(directory, recursive: true);
+                if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
                 throw;
-            }
-            finally
-            {
-                Environment.SetEnvironmentVariable("AGGRO_DATA_DIR", prior);
             }
         }
 
         public void Dispose()
         {
             _database.Dispose();
-            Directory.Delete(_directory, recursive: true);
-            Environment.SetEnvironmentVariable("AGGRO_DATA_DIR", _priorDataDirectory);
+            if (Directory.Exists(_directory)) Directory.Delete(_directory, recursive: true);
         }
     }
 }

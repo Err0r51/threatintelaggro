@@ -388,16 +388,18 @@ public sealed class AdHocDocumentIngestionTests
         {
             var path = Path.Combine(Path.GetTempPath(), "AggroAdHocDocumentTests", Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(path);
-            var prior = Environment.GetEnvironmentVariable("AGGRO_DATA_DIR");
             try
             {
-                Environment.SetEnvironmentVariable("AGGRO_DATA_DIR", path);
                 var environment = WebApplication.CreateBuilder(new WebApplicationOptions { ContentRootPath = path }).Environment;
-                var db = new AppDatabase(environment);
+                var db = new AppDatabase(environment, path);
                 db.Initialize();
                 return new TestDatabase(path, db);
             }
-            finally { Environment.SetEnvironmentVariable("AGGRO_DATA_DIR", prior); }
+            catch
+            {
+                if (Directory.Exists(path)) Directory.Delete(path, true);
+                throw;
+            }
         }
         public void Dispose() { database.Dispose(); Directory.Delete(path, true); }
     }

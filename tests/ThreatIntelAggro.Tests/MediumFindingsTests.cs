@@ -583,19 +583,14 @@ public sealed class MediumFindingsTests
         File.WriteAllText(Path.Combine(keyDirectory, "key-fixture.xml"), "<key>fixture</key>");
         db.Execute("INSERT INTO app_settings(key,value) VALUES('backup-fixture','before')");
         var env = WebApplication.CreateBuilder(new WebApplicationOptions { ContentRootPath = directory }).Environment;
-        var prior = Environment.GetEnvironmentVariable("AGGRO_DATA_DIR");
-        BackupManager manager;
-        try { Environment.SetEnvironmentVariable("AGGRO_DATA_DIR", directory); manager = new BackupManager(db, env); }
-        finally { Environment.SetEnvironmentVariable("AGGRO_DATA_DIR", prior); }
+        var manager = new BackupManager(db, env, directory);
+        Assert.Equal(Path.Combine(directory, "backups"), new BackupManager(db, env).BackupDirectory);
         var backup = manager.CreateBackup();
         db.Execute("UPDATE app_settings SET value='after' WHERE key='backup-fixture'");
         var restored = Path.Combine(directory, "restored");
         BackupManager.RestoreToNewDirectory(backup, restored);
         Assert.Equal("<key>fixture</key>", File.ReadAllText(Path.Combine(restored, "keys", "key-fixture.xml")));
-        AppDatabase restoredDb;
-        try { Environment.SetEnvironmentVariable("AGGRO_DATA_DIR", restored); restoredDb = new AppDatabase(env); }
-        finally { Environment.SetEnvironmentVariable("AGGRO_DATA_DIR", prior); }
-        using (restoredDb) Assert.Equal("before", IocExclusionSettings.Get(restoredDb, "backup-fixture"));
+        using (var restoredDb = new AppDatabase(env, restored)) Assert.Equal("before", IocExclusionSettings.Get(restoredDb, "backup-fixture"));
         Assert.Throws<InvalidOperationException>(() => BackupManager.RestoreToNewDirectory(backup, restored));
         File.AppendAllText(Path.Combine(backup, "aggro.db"), "tampered");
         Assert.Throws<InvalidOperationException>(() => BackupManager.RestoreToNewDirectory(backup, Path.Combine(directory, "bad-restore")));
@@ -607,10 +602,7 @@ public sealed class MediumFindingsTests
     {
         using var fixture = DatabaseFixture.Create();
         var env = WebApplication.CreateBuilder(new WebApplicationOptions { ContentRootPath = fixture.DirectoryPath }).Environment;
-        var prior = Environment.GetEnvironmentVariable("AGGRO_DATA_DIR");
-        BackupManager manager;
-        try { Environment.SetEnvironmentVariable("AGGRO_DATA_DIR", fixture.DirectoryPath); manager = new BackupManager(fixture.Database, env); }
-        finally { Environment.SetEnvironmentVariable("AGGRO_DATA_DIR", prior); }
+        var manager = new BackupManager(fixture.Database, env, fixture.DirectoryPath);
         var now = DateTimeOffset.UtcNow;
         Directory.CreateDirectory(manager.BackupDirectory);
         for (var day = 0; day < 60; day++)
@@ -928,16 +920,18 @@ public sealed class MediumFindingsTests
         {
             var path = Path.Combine(Path.GetTempPath(), "AggroMediumTests", Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(path);
-            var prior = Environment.GetEnvironmentVariable("AGGRO_DATA_DIR");
             try
             {
-                Environment.SetEnvironmentVariable("AGGRO_DATA_DIR", path);
                 var environment = WebApplication.CreateBuilder(new WebApplicationOptions { ContentRootPath = path }).Environment;
-                var db = new AppDatabase(environment);
+                var db = new AppDatabase(environment, path);
                 db.Initialize();
                 return new DatabaseFixture(path, db);
             }
-            finally { Environment.SetEnvironmentVariable("AGGRO_DATA_DIR", prior); }
+            catch
+            {
+                if (Directory.Exists(path)) Directory.Delete(path, true);
+                throw;
+            }
         }
         public void Dispose() { database.Dispose(); Directory.Delete(directory, true); }
     }

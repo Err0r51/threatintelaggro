@@ -8,6 +8,7 @@ public sealed class AppDatabase : IDisposable
     private readonly string _path;
     private readonly bool _readOnly;
     private readonly object _gate = new();
+    public string DataDirectory => Path.GetDirectoryName(_path)!;
     public long IocVersion => long.Parse(Query("SELECT revision FROM ioc_count_state WHERE id=1").Single()["revision"]!, System.Globalization.CultureInfo.InvariantCulture);
 
     public AppDatabase(IWebHostEnvironment environment, string? dataDirectory = null)

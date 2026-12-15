@@ -186,19 +186,18 @@ public sealed class FeatureEnhancementsTests
         {
             var directory = Path.Combine(Path.GetTempPath(), "AggroFeatureTests", Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(directory);
-            var prevDir = Environment.GetEnvironmentVariable("AGGRO_DATA_DIR");
-            Environment.SetEnvironmentVariable("AGGRO_DATA_DIR", directory);
             try
             {
                 var environment = WebApplication.CreateBuilder(new WebApplicationOptions { ContentRootPath = directory }).Environment;
                 var database = new AppDatabase(environment, directory);
                 database.Initialize();
-                var backups = new BackupManager(database, environment);
+                var backups = new BackupManager(database, environment, directory);
                 return new DatabaseFixture(directory, database, backups);
             }
-            finally
+            catch
             {
-                Environment.SetEnvironmentVariable("AGGRO_DATA_DIR", prevDir);
+                if (Directory.Exists(directory)) Directory.Delete(directory, true);
+                throw;
             }
         }
 
