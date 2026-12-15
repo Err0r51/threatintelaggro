@@ -266,6 +266,58 @@ public sealed class ArticleGroupingAiReviewTests
         }
     }
 
+    [Fact]
+    public async Task Ai_review_uses_the_default_provider_and_model_as_a_pair()
+    {
+        using var f = new Fixture();
+        InsertSharedCandidatePair(f.Db);
+        ArticleGroupingAiSettings.Save(f.Db, enabled: true, budget: 1);
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["OpenAI:ApiKey"] = "fixture-openai",
+                ["AI:Providers:Anthropic:ApiKey"] = "fixture-anthropic"
+            })
+            .Build();
+        var settings = new AiModelSettingsService(f.Db, config);
+        settings.Save(new AiModelSettings("claude-opus-5-5", "low", Provider: "anthropic"));
+        var handler = new AiStageRunnerTests.CapturingHandler(_ => new HttpResponseMessage(HttpStatusCode.BadRequest)
+        {
+            Content = new StringContent("""{"type":"error","error":{"type":"invalid_request_error","message":"fixture"}}""", Encoding.UTF8, "application/json")
+        });
+        var reviewer = new ArticleGroupingAiReviewer(f.Db, AiTestWiring.Runner(handler, f.Db, config), NullLogger<ArticleGroupingAiReviewer>.Instance, settings);
+
+        await reviewer.ReviewCandidatesAsync(f.Rows(), [], CancellationToken.None);
+
+        // The Claude model goes to Anthropic, not to OpenAI.
+        var request = Assert.Single(handler.Requests);
+        Assert.Equal("api.anthropic.com", request.Uri.Host);
+        Assert.Equal("claude-opus-5-5", request.Body!["model"]!.GetValue<string>());
+    }
+
+    [LiveFact("AGGRO_LIVE_ANTHROPIC_KEY_FILE")]
+    public async Task Live_anthropic_accepts_the_group_membership_review_schema()
+    {
+        // Given a real Anthropic key as the default provider and one candidate pair
+        using var f = new Fixture();
+        var (leftId, rightId) = InsertSharedCandidatePair(f.Db);
+        ArticleGroupingAiSettings.Save(f.Db, enabled: true, budget: 1);
+        var key = File.ReadAllText(Environment.GetEnvironmentVariable("AGGRO_LIVE_ANTHROPIC_KEY_FILE")!).Trim();
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["AI:Providers:Anthropic:ApiKey"] = key }).Build();
+        var settings = new AiModelSettingsService(f.Db, config);
+        settings.Save(new AiModelSettings("claude-opus-5-5", "low", Provider: "anthropic"));
+        var logger = new ListLogger<ArticleGroupingAiReviewer>();
+        var runner = new AiStageRunner(new AiProviderRegistry(config, AiTestWiring.LiveClientFactory()), f.Db, NullLogger<AiStageRunner>.Instance);
+
+        // When the real reviewer runs
+        await new ArticleGroupingAiReviewer(f.Db, runner, logger, settings).ReviewCandidatesAsync(f.Rows(), [], CancellationToken.None);
+
+        // Then Anthropic accepted the schema and the decision was stored
+        Assert.Empty(logger.Messages);
+        var review = Assert.Single(f.Db.Query("SELECT * FROM article_group_ai_reviews"));
+        Console.WriteLine("Anthropic live review: " + string.Join("; ", review.Select(x => $"{x.Key}={x.Value}")) + $" (pair {leftId},{rightId})");
+    }
+
     private static (long LeftId, long RightId) InsertSharedCandidatePair(AppDatabase db, string suffix = "a")
     {
         var sharedReport1 = $"https://vendor.test/reports/incident-{suffix}-primary";

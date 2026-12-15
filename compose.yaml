@@ -7,6 +7,7 @@ services:
       AGGRO_DATA_DIR: /data
       AGGRO_TRUSTED_PROXY_IPS: ${AGGRO_TRUSTED_PROXY_IPS:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       ASPNETCORE_ENVIRONMENT: Production
     volumes:
       - aggro-data:/data

@@ -28,8 +28,8 @@ public sealed record AiModelSettings(
     public const string GroupMembershipReviewStage = "group-membership-review";
 
     /// <summary>The closed set of provider IDs.</summary>
-    public static IReadOnlyList<string> KnownProviders { get; } = [AiProviderIds.OpenAI, AiProviderIds.Local];
-    public static bool IsKnownProvider(string? provider) => provider is AiProviderIds.OpenAI or AiProviderIds.Local;
+    public static IReadOnlyList<string> KnownProviders { get; } = [AiProviderIds.OpenAI, AiProviderIds.Anthropic, AiProviderIds.Local];
+    public static bool IsKnownProvider(string? provider) => provider is AiProviderIds.OpenAI or AiProviderIds.Anthropic or AiProviderIds.Local;
 
     public bool IsConfigured => !string.IsNullOrWhiteSpace(Model) && IsValidEffort(Effort);
 

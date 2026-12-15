@@ -4,9 +4,13 @@ using System.Net;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Anthropic;
+using Anthropic.Exceptions;
 using Microsoft.Extensions.AI;
 using OpenAI;
 using OpenAI.Responses;
+using AnthropicCore = Anthropic.Core;
+using AnthropicMessages = Anthropic.Models.Messages;
 
 #pragma warning disable OPENAI001 // The OpenAI Responses client and its M.E.AI adapter are marked experimental; the app depends on them deliberately.
 
@@ -15,11 +19,13 @@ namespace ThreatIntelAggro;
 public static class AiProviderIds
 {
     public const string OpenAI = "openai";
+    public const string Anthropic = "anthropic";
     public const string Local = "local";
 
     public static string DisplayName(string provider) => provider switch
     {
         OpenAI => "OpenAI",
+        Anthropic => "Anthropic",
         Local => "Local / Self-Hosted",
         _ => provider
     };
@@ -45,12 +51,15 @@ public sealed class AiProviderException(string message, HttpStatusCode? statusCo
 public sealed class AiProviderRegistry(IConfiguration configuration, IHttpClientFactory clients)
 {
     public const string OpenAIHttpClientName = "AI.OpenAI";
+    public const string AnthropicHttpClientName = "AI.Anthropic";
     public const string LocalHttpClientName = "AI.Local";
     private readonly object _gate = new();
     private (string Key, OpenAIClient Client)? _openAi;
+    private (string Key, AnthropicClient Client)? _anthropic;
     private (string Endpoint, string Key, OpenAIClient Client)? _local;
 
     public string? OpenAIApiKey => First(configuration["AI:Providers:OpenAI:ApiKey"], configuration["OpenAI:ApiKey"], Environment.GetEnvironmentVariable("OPENAI_API_KEY"));
+    public string? AnthropicApiKey => First(configuration["AI:Providers:Anthropic:ApiKey"], Environment.GetEnvironmentVariable("ANTHROPIC_API_KEY"));
     public string? LocalEndpoint => First(configuration["AI:Providers:Local:Endpoint"], Environment.GetEnvironmentVariable("LOCAL_AI_ENDPOINT"));
     public string? LocalApiKey => First(configuration["AI:Providers:Local:ApiKey"], Environment.GetEnvironmentVariable("LOCAL_AI_API_KEY"));
     public string? LocalDefaultModel => First(configuration["AI:Providers:Local:Model"], Environment.GetEnvironmentVariable("LOCAL_AI_MODEL"));
@@ -63,6 +72,7 @@ public sealed class AiProviderRegistry(IConfiguration configuration, IHttpClient
     public bool IsConfigured(string provider) => provider switch
     {
         AiProviderIds.OpenAI => OpenAIApiKey is not null,
+        AiProviderIds.Anthropic => AnthropicApiKey is not null,
         AiProviderIds.Local => HasValidLocalEndpoint,
         _ => false
     };
@@ -74,6 +84,8 @@ public sealed class AiProviderRegistry(IConfiguration configuration, IHttpClient
     public AiProviderCapabilities Capabilities(string provider) => provider switch
     {
         AiProviderIds.OpenAI => new(ForceSearch: true, Background: true, IsLocal: false, HostedSearch: true),
+        // Checked against the live API: web search cannot be forced through tool choice.
+        AiProviderIds.Anthropic => new(ForceSearch: false, Background: false, IsLocal: false, HostedSearch: true),
         AiProviderIds.Local => new(ForceSearch: false, Background: false, IsLocal: true, HostedSearch: false),
         _ => throw new InvalidOperationException($"AI provider '{provider}' is not supported.")
     };
@@ -82,6 +94,7 @@ public sealed class AiProviderRegistry(IConfiguration configuration, IHttpClient
     public static string RetentionNote(string provider) => provider switch
     {
         AiProviderIds.OpenAI => "Requests send store: false. Background analysis keeps a response briefly on OpenAI so it can be polled.",
+        AiProviderIds.Anthropic => "Uses only zero-data-retention-eligible features; retention is agreed per organization, and some models require 30-day retention.",
         AiProviderIds.Local => "Requests stay on your configured local/self-hosted OpenAI-compatible endpoint (AI:Providers:Local:Endpoint). No hosted web search is sent.",
         _ => ""
     };
@@ -90,6 +103,7 @@ public sealed class AiProviderRegistry(IConfiguration configuration, IHttpClient
     public static int MaxOutputTokensLimit(string provider) => provider switch
     {
         AiProviderIds.OpenAI => 64000,
+        AiProviderIds.Anthropic => 128000,
         AiProviderIds.Local => 64000,
         _ => 0
     };
@@ -100,6 +114,7 @@ public sealed class AiProviderRegistry(IConfiguration configuration, IHttpClient
         var keys = provider switch
         {
             AiProviderIds.OpenAI => new[] { configuration["AI:Providers:OpenAI:MaxOutputTokens"], configuration["OpenAI:MaxOutputTokens"] },
+            AiProviderIds.Anthropic => new[] { configuration["AI:Providers:Anthropic:MaxOutputTokens"] },
             AiProviderIds.Local => new[] { configuration["AI:Providers:Local:MaxOutputTokens"] },
             _ => Array.Empty<string?>()
         };
@@ -111,6 +126,7 @@ public sealed class AiProviderRegistry(IConfiguration configuration, IHttpClient
     public IChatClient GetChatClient(string provider, string? model = null) => provider switch
     {
         AiProviderIds.OpenAI => OpenAIClientFor().GetResponsesClient().AsIChatClient(),
+        AiProviderIds.Anthropic => AnthropicClientFor().AsIChatClient(),
         AiProviderIds.Local => OpenAIClientForLocal().GetChatClient(string.IsNullOrWhiteSpace(model) ? (LocalDefaultModel ?? "local-model") : model).AsIChatClient(),
         _ => throw new InvalidOperationException($"AI provider '{provider}' is not supported.")
     };
@@ -125,6 +141,7 @@ public sealed class AiProviderRegistry(IConfiguration configuration, IHttpClient
             var ids = provider switch
             {
                 AiProviderIds.OpenAI => await ListOpenAIModelsAsync(cancellationToken),
+                AiProviderIds.Anthropic => await ListAnthropicModelsAsync(cancellationToken),
                 AiProviderIds.Local => await ListLocalModelsAsync(cancellationToken),
                 _ => throw new InvalidOperationException($"AI provider '{provider}' is not supported.")
             };
@@ -170,6 +187,36 @@ public sealed class AiProviderRegistry(IConfiguration configuration, IHttpClient
             options.AddPolicy(new RawResponseCapture(), PipelinePosition.PerCall);
             var client = new OpenAIClient(new ApiKeyCredential(key), options);
             _local = (endpoint, key, client);
+            return client;
+        }
+    }
+
+    private async Task<IEnumerable<string>> ListAnthropicModelsAsync(CancellationToken cancellationToken)
+    {
+        var models = await AnthropicClientFor().Models.List(new Anthropic.Models.Models.ModelListParams { Limit = 1000 }, cancellationToken);
+        return models.Items.Select(model => model.ID);
+    }
+
+    private const string AnthropicEndpoint = "https://api.anthropic.com";
+
+    private AnthropicClient AnthropicClientFor()
+    {
+        var key = AnthropicApiKey ?? throw new InvalidOperationException("AI provider 'anthropic' has no configured credential.");
+        lock (_gate)
+        {
+            if (_anthropic is { } cached && cached.Key == key) return cached.Client;
+            // Our own HttpClient and no SDK retries, as for OpenAI: the app keeps its own retry policy, and tests intercept
+            // calls at the HTTP level. Synchronous stages may run for up to 30 minutes. The endpoint is fixed, so an
+            // ANTHROPIC_BASE_URL in the environment, which the SDK would otherwise follow, cannot redirect the key or content.
+            var client = new AnthropicClient(new AnthropicCore.ClientOptions
+            {
+                BaseUrl = AnthropicEndpoint,
+                ApiKey = key,
+                HttpClient = clients.CreateClient(AnthropicHttpClientName),
+                MaxRetries = 0,
+                Timeout = TimeSpan.FromMinutes(30)
+            });
+            _anthropic = (key, client);
             return client;
         }
     }
@@ -293,8 +340,16 @@ public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, 
 {
     private const int OutputLimitRetryTokens = 64000;
     private const int DefaultMaxOutputTokens = 32000;
+    private static readonly TimeSpan SynchronousStageTimeout = TimeSpan.FromMinutes(30);
     private sealed class MaxOutputTokensException(string message) : InvalidOperationException(message) { }
+    private sealed class SearchResultMissingException(string message) : InvalidOperationException(message) { }
 
+    /// <summary>
+    /// Stages whose schema Anthropic cannot compile: they run without enforced structured output, with the schema
+    /// stated in the instructions and the JSON object taken from the reply.
+    /// </summary>
+    private static bool EnforcesSchema(AiStageRequest request) =>
+        !(request.Provider == AiProviderIds.Anthropic && request.StageKey is "article-analysis" or "article-analysis-validation-repair");
 
     private readonly TlpPolicyService _tlpPolicy = tlpPolicy ?? new TlpPolicyService(db);
     private readonly AiUsageService _usage = usageService ?? new AiUsageService(db);
@@ -313,7 +368,7 @@ public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, 
                 throw new TlpPolicyBlockedException($"Blocked AI stage '{request.StageKey}' for {tlp} data: external cloud provider '{AiProviderIds.DisplayName(request.Provider)}' is not permitted at threshold {policy.AiBlockThreshold}.");
             request = request with { Search = AiSearchMode.None, Tlp = tlp };
         }
-        return request.Persistence is null ? RunOnceAsync(request, ct) : RunPersistedAsync(request, null, ct);
+        return request.Persistence is null ? RunOnceAsync(request, ct) : RunPersistedAsync(request, null, 0, ct);
     }
 
     private async Task<AiStageResult> RunOnceAsync(AiStageRequest request, CancellationToken ct)
@@ -321,21 +376,21 @@ public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, 
         EnsureWithinBudget(request);
         var client = providers.GetChatClient(request.Provider, request.Model);
         var cap = request.MaxOutputTokens ?? providers.ConfiguredMaxOutputTokens(request.Provider) ?? DefaultMaxOutputTokens;
-        var (response, rawBody) = await SendAsync(request, token => client.GetResponseAsync(Messages(request), Options(request, cap, background: false), token), ct);
-        var state = ResponseState.From(response, rawBody);
+        var (response, rawBody) = await SendAsync(request, token => Call(client, request, cap, background: false, token), ct);
+        var state = ResponseState.From(response, rawBody, request.Provider);
         if (state.Status is "failed" or "cancelled" or "incomplete")
         {
             if (HasRecordedUsage(response)) RecordUsage(request, response);
             throw new InvalidOperationException(FailureMessage(response, state, request));
         }
         RecordUsage(request, response);
-        var text = response.Text;
+        var text = OutputText(response, request);
         if (string.IsNullOrWhiteSpace(text))
             throw new AiProviderException($"AI provider '{request.Provider}' returned no output for stage '{request.StageKey}'.", null, string.IsNullOrEmpty(rawBody) ? null : rawBody);
         return new AiStageResult(text, ExtractCitations(response), response.ModelId, response.Usage?.InputTokenCount, response.Usage?.OutputTokenCount);
     }
 
-    private async Task<AiStageResult> RunPersistedAsync(AiStageRequest request, int? maxOutputTokensOverride, CancellationToken ct)
+    private async Task<AiStageResult> RunPersistedAsync(AiStageRequest request, int? maxOutputTokensOverride, int searchAttempt, CancellationToken ct)
     {
         var (articleId, stageKey) = (request.Persistence!.ArticleId, request.StageKey);
         if (articleId <= 0 || string.IsNullOrWhiteSpace(stageKey)) throw new ArgumentException("Background analysis stage identity is required.");
@@ -388,8 +443,15 @@ public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, 
             """,
             articleId, stageKey, Now(), request.Model, request.Effort, request.Persistence.ConfigRevision, request.Provider);
         var background = providers.Capabilities(request.Provider).Background;
-        var (submitted, submittedBody) = await SendAsync(request, token => client.GetResponseAsync(Messages(request), Options(request, cap, background), token), ct);
-        var state = ResponseState.From(submitted, submittedBody);
+        if (request.Provider == AiProviderIds.Anthropic)
+        {
+            // Anthropic streams with no background mode and reports no status while it works; a restart loses this call
+            // and the retry submits a new one. The stage may run for up to 30 minutes.
+            db.Execute("UPDATE analysis_responses SET status='in_progress',updated_utc=? WHERE article_id=? AND stage_key=?", Now(), articleId, stageKey);
+            if (request.RequestTimeout < SynchronousStageTimeout) request = request with { RequestTimeout = SynchronousStageTimeout };
+        }
+        var (submitted, submittedBody) = await SendAsync(request, token => Call(client, request, cap, background, token), ct);
+        var state = ResponseState.From(submitted, submittedBody, request.Provider);
         if (background && string.IsNullOrWhiteSpace(submitted.ResponseId)) throw new InvalidOperationException(NoResponseIdMessage(request.Provider));
         var responseId = string.IsNullOrWhiteSpace(submitted.ResponseId) ? $"sync-{Guid.NewGuid():N}" : submitted.ResponseId;
         var handle = submitted.ContinuationToken is { } token ? Convert.ToBase64String(token.ToBytes().Span) : null;
@@ -400,16 +462,71 @@ public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, 
             {
                 if (handle is null) throw new InvalidOperationException(NoResponseIdMessage(request.Provider));
                 var result = await PollAsync(request, ContinuationPoll(client, handle), ct);
-                return result ?? await RunPersistedAsync(request, maxOutputTokensOverride, ct);
+                return result ?? await RunPersistedAsync(request, maxOutputTokensOverride, searchAttempt, ct);
             }
-            return HandleFinalState(submitted, state, request);
+            return HandleFinalState(submitted, state, request, searchAttempt);
         }
         catch (MaxOutputTokensException) when (maxOutputTokensOverride is null && request.MaxOutputTokens is null && configuredCap is null)
         {
-            return await RunPersistedAsync(request, OutputLimitRetryTokens, ct);
+            return await RunPersistedAsync(request, OutputLimitRetryTokens, searchAttempt, ct);
+        }
+        catch (SearchResultMissingException) when (searchAttempt == 0)
+        {
+            log.LogWarning("Provider {Provider} returned no web-search result for stage {Stage}, which requires search; retrying once.", request.Provider, stageKey);
+            return await RunPersistedAsync(request, maxOutputTokensOverride, searchAttempt + 1, ct);
         }
     }
 
+    /// <summary>Anthropic streams and aggregates, since it has no background mode for long stages; the others use one request.</summary>
+    private Task<ChatResponse> Call(IChatClient client, AiStageRequest request, int maxOutputTokens, bool background, CancellationToken ct) =>
+        request.Provider == AiProviderIds.Anthropic
+            ? StreamAsync(client, request, maxOutputTokens, ct)
+            : client.GetResponseAsync(Messages(request), Options(request, maxOutputTokens, background), ct);
+
+    // A stream that fails part-way has still been billed for what it used, so that usage is recorded before the failure
+    // is passed on and budget caps count it. The adapter reports usage only once the stream ends, so the counts are read
+    // from the raw message_start and message_delta events received so far.
+    private async Task<ChatResponse> StreamAsync(IChatClient client, AiStageRequest request, int maxOutputTokens, CancellationToken ct)
+    {
+        var updates = new List<ChatResponseUpdate>();
+        try
+        {
+            await foreach (var update in client.GetStreamingResponseAsync(Messages(request), Options(request, maxOutputTokens, background: false), ct))
+                updates.Add(update);
+        }
+        catch
+        {
+            var partial = PartialUsage(updates);
+            if (HasRecordedUsage(partial)) RecordUsage(request, partial);
+            throw;
+        }
+        return updates.ToChatResponse();
+    }
+
+    private static ChatResponse PartialUsage(IReadOnlyList<ChatResponseUpdate> updates)
+    {
+        long input = 0, output = 0;
+        string? model = null;
+        foreach (var update in updates)
+        {
+            if (update.RawRepresentation is not AnthropicMessages.RawMessageStreamEvent raw || raw.Json.ValueKind != JsonValueKind.Object) continue;
+            var json = raw.Json;
+            if (json.TryGetProperty("message", out var message) && message.ValueKind == JsonValueKind.Object)
+            {
+                if (message.TryGetProperty("model", out var id) && id.ValueKind == JsonValueKind.String) model = id.GetString();
+                if (message.TryGetProperty("usage", out var startUsage)) (input, output) = MaxUsage(startUsage, input, output);
+            }
+            if (json.TryGetProperty("usage", out var deltaUsage)) (input, output) = MaxUsage(deltaUsage, input, output);
+        }
+        return new ChatResponse { ModelId = model, Usage = new UsageDetails { InputTokenCount = input, OutputTokenCount = output } };
+    }
+
+    private static (long Input, long Output) MaxUsage(JsonElement usage, long input, long output)
+    {
+        if (usage.ValueKind != JsonValueKind.Object) return (input, output);
+        static long Read(JsonElement node, string name) => node.TryGetProperty(name, out var value) && value.TryGetInt64(out var count) ? count : 0;
+        return (Math.Max(input, Read(usage, "input_tokens")), Math.Max(output, Read(usage, "output_tokens")));
+    }
 
     private static Func<CancellationToken, Task<ChatResponse>> ContinuationPoll(IChatClient client, string resumeHandle)
     {
@@ -446,7 +563,7 @@ public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, 
                 log.LogWarning("Transient error polling provider {Provider} for stage {Stage}: {Message}. Polling will resume.", request.Provider, stageKey, ex.Message);
                 continue;
             }
-            var state = ResponseState.From(polled, polledBody);
+            var state = ResponseState.From(polled, polledBody, request.Provider);
             var handle = polled.ContinuationToken is { } next ? Convert.ToBase64String(next.ToBytes().Span) : null;
             db.Execute("UPDATE analysis_responses SET status=?,actual_model=COALESCE(?,actual_model),resume_handle=COALESCE(?,resume_handle),updated_utc=? WHERE article_id=? AND stage_key=?", state.Status, polled.ModelId, handle, Now(), articleId, stageKey);
             if (state.Status is "queued" or "in_progress") continue;
@@ -455,15 +572,24 @@ public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, 
         throw new TimeoutException("The background AI response is still running after 30 minutes. Its response ID is saved; retrying will resume polling the same response.");
     }
 
-    private AiStageResult HandleFinalState(ChatResponse response, ResponseState state, AiStageRequest request)
+    private AiStageResult HandleFinalState(ChatResponse response, ResponseState state, AiStageRequest request, int searchAttempt = 0)
     {
         var (articleId, stageKey) = (request.Persistence!.ArticleId, request.StageKey);
         if (state.Status == "completed")
         {
             RecordUsage(request, response);
-            var result = response.Text;
+            var result = OutputText(response, request);
             if (string.IsNullOrEmpty(result))
                 throw new InvalidOperationException(NoOutputMessage(request.Provider));
+            // Required search without forced tool choice: the response must contain at least one web-search result with
+            // a URL; otherwise the stage is retried once, then fails.
+            if (SearchUnforced(request, providers.Capabilities(request.Provider)) && !HasSearchResult(response))
+            {
+                var missing = $"{AiProviderIds.DisplayName(request.Provider)} returned no web-search result for stage '{stageKey}', which requires search" +
+                    (searchAttempt == 0 ? "; the stage is retried once." : ", again after one retry.");
+                db.Execute("UPDATE analysis_responses SET status='failed',error=?,updated_utc=? WHERE article_id=? AND stage_key=?", missing, Now(), articleId, stageKey);
+                throw new SearchResultMissingException(missing);
+            }
             var citations = ExtractCitations(response);
             var (input, output) = (response.Usage?.InputTokenCount, response.Usage?.OutputTokenCount);
             db.Execute("UPDATE analysis_responses SET status='completed',actual_model=COALESCE(?,actual_model),result_text=?,search_citations_json=?,error=NULL,input_tokens=?,output_tokens=?,updated_utc=? WHERE article_id=? AND stage_key=?", response.ModelId, result, citations, input, output, Now(), articleId, stageKey);
@@ -546,24 +672,148 @@ public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, 
 
     private ChatOptions Options(AiStageRequest request, int maxOutputTokens, bool background)
     {
+        var capabilities = providers.Capabilities(request.Provider);
         var options = new ChatOptions
         {
             ModelId = request.Model,
-            Instructions = request.Instructions,
+            Instructions = Instructions(request, capabilities),
             MaxOutputTokens = maxOutputTokens,
             Reasoning = ToReasoning(request.Effort),
             AllowBackgroundResponses = background ? true : null
         };
         if (request.Schema is not null)
             options.ResponseFormat = ChatResponseFormat.ForJsonSchema(JsonSerializer.SerializeToElement(request.Schema), request.SchemaName);
-        if (request.Search != AiSearchMode.None && providers.Capabilities(request.Provider).HostedSearch)
+        // Anthropic's search tool is set in its raw request, with a search limit.
+        if (request.Search != AiSearchMode.None && capabilities.HostedSearch && request.Provider != AiProviderIds.Anthropic)
         {
             options.Tools = [new HostedWebSearchTool()];
-            if (request.Search == AiSearchMode.Required && providers.Capabilities(request.Provider).ForceSearch) options.ToolMode = ChatToolMode.RequireAny;
+            if (request.Search == AiSearchMode.Required && capabilities.ForceSearch) options.ToolMode = ChatToolMode.RequireAny;
         }
         if (request.Provider == AiProviderIds.OpenAI) options.RawRepresentationFactory = _ => OpenAIRawOptions(request);
+        if (request.Provider == AiProviderIds.Anthropic)
+        {
+            // Effort, output cap, schema and search tool are set in the raw request, so the adapter's own effort mapping
+            // and schema transform do not apply.
+            options.Reasoning = null;
+            options.ResponseFormat = null;
+            options.RawRepresentationFactory = _ => AnthropicRawOptions(request, maxOutputTokens);
+        }
         return options;
     }
+
+    /// <summary>The stage requires search from a provider that offers hosted search but cannot be made to use it.</summary>
+    private static bool SearchUnforced(AiStageRequest request, AiProviderCapabilities capabilities) =>
+        request.Search == AiSearchMode.Required && capabilities.HostedSearch && !capabilities.ForceSearch;
+
+    private static string Instructions(AiStageRequest request, AiProviderCapabilities capabilities)
+    {
+        var instructions = request.Instructions;
+        if (SearchUnforced(request, capabilities))
+            instructions += " This stage requires web search: use web search at least once before answering.";
+        if (request.Schema is not null && !EnforcesSchema(request))
+            instructions += "\n\nReturn only one JSON object, with no prose and no code fences, that matches this JSON schema exactly:\n" + request.Schema.ToJsonString();
+        return instructions;
+    }
+
+    /// <summary>
+    /// Provider-specific extension for Anthropic: no thinking field is sent, so Claude 5 models think adaptively by
+    /// default; effort uses the same level names as the app (Anthropic has no none level, so none maps to low); the
+    /// schema is sent in an equivalent form Anthropic accepts; web search is basic web_search_20250305, which is
+    /// eligible for zero data retention and has no dynamic filtering, limited to a few searches per stage so a turn
+    /// is less likely to be paused.
+    /// </summary>
+    private const int AnthropicMaxSearches = 5;
+
+    private static AnthropicMessages.MessageCreateParams AnthropicRawOptions(AiStageRequest request, int maxOutputTokens)
+    {
+        AnthropicMessages.Effort? effort = request.Effort switch
+        {
+            "none" or "low" => AnthropicMessages.Effort.Low,
+            "medium" => AnthropicMessages.Effort.Medium,
+            "high" => AnthropicMessages.Effort.High,
+            "xhigh" => AnthropicMessages.Effort.Xhigh,
+            "max" => AnthropicMessages.Effort.Max,
+            _ => null
+        };
+        AnthropicMessages.JsonOutputFormat? format = request.Schema is not null && EnforcesSchema(request)
+            ? new AnthropicMessages.JsonOutputFormat
+            {
+                Schema = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(AnthropicSchema(request.Schema).ToJsonString())!
+            }
+            : null;
+        var search = request.Search != AiSearchMode.None;
+        return new AnthropicMessages.MessageCreateParams
+        {
+            Model = request.Model,
+            MaxTokens = maxOutputTokens,
+            Messages = [],
+            Tools = search ? [new AnthropicMessages.WebSearchTool20250305 { MaxUses = AnthropicMaxSearches }] : null,
+            // A property set to null is sent as JSON null, so only the fields that have a value are set.
+            OutputConfig = (effort, format) switch
+            {
+                (null, null) => null,
+                (null, _) => new AnthropicMessages.OutputConfig { Format = format },
+                (_, null) => new AnthropicMessages.OutputConfig { Effort = effort },
+                _ => new AnthropicMessages.OutputConfig { Effort = effort, Format = format }
+            }
+        };
+    }
+
+    /// <summary>
+    /// The app's schema in a form Anthropic accepts: a single-element type list becomes that type, and a nullable
+    /// enum becomes anyOf the enum and null. The set of accepted values is unchanged.
+    /// </summary>
+    public static JsonNode AnthropicSchema(JsonNode node)
+    {
+        switch (node)
+        {
+            case JsonArray array:
+                return new JsonArray(array.Select(item => item is null ? null : AnthropicSchema(item)).ToArray());
+            case JsonObject obj:
+                var copy = new JsonObject();
+                foreach (var (name, value) in obj) copy[name] = value is null ? null : AnthropicSchema(value);
+                if (copy["type"] is JsonArray types)
+                {
+                    var names = types.Select(x => x?.GetValue<string>()).ToArray();
+                    if (names.Length == 1) copy["type"] = names[0];
+                    else if (copy["enum"] is JsonArray values && names.Contains("null"))
+                    {
+                        var others = names.Where(x => x != "null").ToArray();
+                        copy.Remove("type");
+                        copy.Remove("enum");
+                        copy["anyOf"] = new JsonArray(
+                            new JsonObject
+                            {
+                                ["type"] = others.Length == 1 ? others[0] : new JsonArray(others.Select(x => (JsonNode?)x).ToArray()),
+                                ["enum"] = values.DeepClone()
+                            },
+                            new JsonObject { ["type"] = "null" });
+                    }
+                }
+                return copy;
+            default:
+                return node.DeepClone();
+        }
+    }
+
+    /// <summary>The reply text; for a stage whose schema is not enforced, the JSON object inside it.</summary>
+    private static string OutputText(ChatResponse response, AiStageRequest request)
+    {
+        var text = response.Text;
+        if (request.Schema is null || EnforcesSchema(request) || string.IsNullOrWhiteSpace(text)) return text;
+        var start = text.IndexOf('{');
+        var end = text.LastIndexOf('}');
+        if (start < 0 || end <= start) return text;
+        var candidate = text[start..(end + 1)];
+        try { using var _ = JsonDocument.Parse(candidate); return candidate; }
+        catch (JsonException) { return text; }
+    }
+
+    private static bool HasSearchResult(ChatResponse response) =>
+        response.Messages
+            .SelectMany(message => message.Contents)
+            .OfType<WebSearchToolResultContent>()
+            .Any(result => (result.Outputs ?? []).OfType<UriContent>().Any(uri => IsPublicHttp(uri.Uri.OriginalString)));
 
     // Provider-specific extension for OpenAI: no stored application state, search sources in the response, and the
     // app's strict schema sent as-is rather than through the adapter's schema transform.
@@ -613,6 +863,11 @@ public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, 
         {
             AiProviderException => null,
             ClientResultException clientResult => ToProviderException(provider, stage, clientResult),
+            AnthropicApiException api => Compose(provider, stage, api.StatusCode, null, api.RequestID, api.ResponseBody),
+            // An error event inside an HTTP 200 stream, such as overloaded_error. Only its error type is passed on.
+            AnthropicServiceException sse => StreamErrorEvent(failed, sse),
+            AnthropicInvalidDataException => new AiProviderException($"{failed}: the response could not be read.", null, retryable: false),
+            AnthropicException => new AiProviderException($"{failed}: {FailureKind(ex)}.", null),
             HttpRequestException http => new AiProviderException($"{failed}: {FailureKind(http)}.", http.StatusCode),
             // A response body that breaks off or cannot be read mid-stream: never pass the raw message on.
             IOException or ObjectDisposedException => new AiProviderException($"{failed}: the connection was interrupted while reading the response.", null),
@@ -620,6 +875,15 @@ public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, 
             JsonException => new AiProviderException($"{failed}: the response could not be read.", null, retryable: false),
             _ => null
         };
+    }
+
+    private static AiProviderException StreamErrorEvent(string failed, AnthropicServiceException ex)
+    {
+        var body = ex.Body;
+        var type = body.ValueKind == JsonValueKind.Object && body.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object &&
+            error.TryGetProperty("type", out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+        type = type is { Length: > 0 and <= 64 } && type.All(c => char.IsAsciiLetterOrDigit(c) || c == '_') ? type : "unknown";
+        return new AiProviderException($"{failed}: the provider reported an error during the stream ({type}).", null);
     }
 
     private static AiProviderException Compose(string provider, string stage, HttpStatusCode status, string? reason, string? requestId, string? body)
@@ -694,6 +958,7 @@ public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, 
 
     private static string? SourceTitle(object? rawSource)
     {
+        if (rawSource is AnthropicMessages.WebSearchResultBlock anthropicResult) return anthropicResult.Title;
         if (rawSource is not IJsonModel<WebSearchActionUriSource> model) return null;
         using var document = JsonDocument.Parse(ModelReaderWriter.Write(model));
         return document.RootElement.TryGetProperty("title", out var title) && title.ValueKind == JsonValueKind.String ? title.GetString() : null;
@@ -713,9 +978,11 @@ public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, 
     /// <summary>Status, error and incomplete details read from the provider's raw response.</summary>
     private sealed record ResponseState(string Status, string? ErrorJson, string? IncompleteDetailsJson)
     {
-        public static ResponseState From(ChatResponse response, string? rawBody)
+        public static ResponseState From(ChatResponse response, string? rawBody, string provider)
         {
-            if (response.RawRepresentation is not ResponseResult raw) return new("completed", null, null);
+            // Anthropic reports how the turn ended through its stop reason. The local provider keeps its existing handling.
+            if (response.RawRepresentation is not ResponseResult raw)
+                return provider == AiProviderIds.Anthropic ? FromFinishReason(response.FinishReason, AiProviderIds.DisplayName(provider)) : new("completed", null, null);
             using var document = TryParse(rawBody) ?? JsonDocument.Parse(ModelReaderWriter.Write(raw));
             var root = document.RootElement;
             var status = root.TryGetProperty("status", out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() ?? "in_progress" : "in_progress";
@@ -723,6 +990,18 @@ public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, 
             return new(status, Raw("error"), Raw("incomplete_details"));
         }
 
+        /// <summary>A streamed turn has no response status; its stop reason says how it ended.</summary>
+        private static ResponseState FromFinishReason(ChatFinishReason? reason, string providerName)
+        {
+            // A stream that ends without a stop reason was cut short; its partial text is never stored as a reply.
+            if (reason is null) return new("failed", $"{providerName}'s reply ended before the turn finished (no stop reason was received).", null);
+            if (reason == ChatFinishReason.Stop || reason == ChatFinishReason.ToolCalls) return new("completed", null, null);
+            if (reason == ChatFinishReason.Length) return new("incomplete", null, null);
+            if (reason == ChatFinishReason.ContentFilter) return new("failed", $"{providerName} declined this request (stop reason: refusal).", null);
+            // Paused turns are not continued.
+            if (reason.Value.Value == "pause_turn") return new("failed", $"{providerName} paused this turn (stop reason: pause_turn). Paused turns are not continued; retry the analysis.", null);
+            return new("failed", $"{providerName} ended this turn with stop reason '{reason.Value.Value}'.", null);
+        }
 
         private static JsonDocument? TryParse(string? body)
         {

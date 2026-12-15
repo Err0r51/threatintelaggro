@@ -87,6 +87,15 @@ public sealed class AiProviderSettingsTests
         Assert.True(page.ShowStageOverrides);
         Assert.Equal("Custom briefing prompt", page.BriefingPromptInput);
 
+        // A stage that sets an unconfigured provider is rejected with a message naming the stage
+        page = Page();
+        page.AiModel = "default-model";
+        page.ArticleProvider = "anthropic";
+        page.ArticleModel = "claude-opus-5-5";
+        page.OnPostSaveAiSettings();
+        Assert.Contains("article analysis", Errors(page));
+        Assert.Contains("not configured", Errors(page));
+
         // A stage that sets a model without a provider is saved with the default provider, shown explicitly
         page = Page();
         page.AiModel = "default-model";
@@ -101,33 +110,37 @@ public sealed class AiProviderSettingsTests
         Assert.Equal("detection-model", reloaded.DetectionModel);
         Assert.Contains(reloaded.ProviderOptions(reloaded.DetectionProvider, isDefault: false), option => option.Value == "openai");
         // and the page lists each provider with its retention note
-        Assert.Equal(["openai", "local"], reloaded.ProviderStatuses.Select(x => x.Id));
+        Assert.Equal(["openai", "anthropic", "local"], reloaded.ProviderStatuses.Select(x => x.Id));
         Assert.All(reloaded.ProviderStatuses, status => Assert.False(string.IsNullOrWhiteSpace(status.RetentionNote)));
         Assert.True(reloaded.ProviderStatuses.Single(x => x.Id == "openai").Configured);
+        Assert.False(reloaded.ProviderStatuses.Single(x => x.Id == "anthropic").Configured);
         Assert.False(reloaded.ProviderStatuses.Single(x => x.Id == "local").Configured);
     }
 
-    [Fact]
-    public void Settings_save_reports_every_stage_whose_provider_is_not_configured()
+    [Theory]
+    [InlineData("anthropic", "Anthropic")]
+    [InlineData("openai", "OpenAI")]
+    public void Settings_save_reports_every_stage_whose_provider_is_not_configured(string missing, string displayName)
     {
         using var fixture = Fixture.Create(seedStageArticle: false);
         var db = fixture.Database;
-        // OpenAI has no credential here, and two stages name it explicitly
-        var config = new ConfigurationBuilder().Build();
+        // Only the default provider has a credential; two stages name the missing one
+        var config = missing == "anthropic" ? Config() : new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["AI:Providers:Anthropic:ApiKey"] = "fixture" }).Build();
         var registry = AiTestWiring.Registry(new CapturingHandler(_ => throw new InvalidOperationException("No request expected.")), config);
         var page = new SettingsModel(db, new AiModelSettingsService(db, config), registry, new BriefingService(db, new NoopWriter())) { PageContext = new() };
+        page.AiProvider = missing == "anthropic" ? "openai" : "anthropic";
         page.AiModel = "default-model";
-        page.ArticleProvider = "openai";
+        page.ArticleProvider = missing;
         page.ArticleModel = "article-model";
-        page.GroupingProvider = "openai";
+        page.GroupingProvider = missing;
         page.GroupingModel = "grouping-model";
 
         Assert.IsType<Microsoft.AspNetCore.Mvc.RazorPages.PageResult>(page.OnPostSaveAiSettings());
 
         var errors = page.ModelState.Values.SelectMany(x => x.Errors).Select(x => x.ErrorMessage).ToArray();
         Assert.Equal(2, errors.Length);
-        Assert.Contains(errors, x => x.Contains("article analysis provider OpenAI is not configured", StringComparison.Ordinal));
-        Assert.Contains(errors, x => x.Contains("group naming provider OpenAI is not configured", StringComparison.Ordinal));
+        Assert.Contains(errors, x => x.Contains($"article analysis provider {displayName} is not configured", StringComparison.Ordinal));
+        Assert.Contains(errors, x => x.Contains($"group naming provider {displayName} is not configured", StringComparison.Ordinal));
         Assert.Equal("", new AiModelSettingsService(db, config).Read().Model);
         Assert.True(page.ShowStageOverrides);
     }
@@ -153,17 +166,19 @@ public sealed class AiProviderSettingsTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void Settings_badge_is_ready_only_when_every_provider_in_use_has_a_credential(bool ready)
+    [InlineData("openai", "", true, true)]
+    [InlineData("openai", "", false, false)]
+    [InlineData("anthropic", "", true, false)]
+    [InlineData("openai", "anthropic", true, false)]
+    public void Settings_badge_is_ready_only_when_every_provider_in_use_has_a_credential(string defaultProvider, string researchProvider, bool openAiKey, bool ready)
     {
         using var fixture = Fixture.Create(seedStageArticle: false);
         var db = fixture.Database;
-        var config = ready ? Config() : new ConfigurationBuilder().Build();
+        var config = openAiKey ? Config() : new ConfigurationBuilder().Build();
         new AiModelSettingsService(db, config).Save(new AiModelSettings("default-model", "high",
-            ResearchModel: "research-model",
-            Provider: "openai",
-            ResearchProvider: "openai"));
+            ResearchModel: researchProvider.Length == 0 ? "" : "research-model",
+            Provider: defaultProvider,
+            ResearchProvider: researchProvider));
         var registry = AiTestWiring.Registry(new CapturingHandler(_ => throw new InvalidOperationException("No request expected.")), config);
         var page = new SettingsModel(db, new AiModelSettingsService(db, config), registry, new BriefingService(db, new NoopWriter())) { PageContext = new() };
 
@@ -204,6 +219,26 @@ public sealed class AiProviderSettingsTests
     }
 
     [Fact]
+    public void Model_list_provider_starts_on_the_default_provider_when_it_is_configured()
+    {
+        using var fixture = Fixture.Create(seedStageArticle: false);
+        var db = fixture.Database;
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["OpenAI:ApiKey"] = "fixture-openai",
+            ["AI:Providers:Anthropic:ApiKey"] = "fixture-anthropic"
+        }).Build();
+        new AiModelSettingsService(db, config).Save(new AiModelSettings("claude-opus-5-5", "low", Provider: "anthropic"));
+        var registry = AiTestWiring.Registry(new CapturingHandler(_ => throw new InvalidOperationException("No request expected.")), config);
+        var page = new SettingsModel(db, new AiModelSettingsService(db, config), registry, new BriefingService(db, new NoopWriter())) { PageContext = new() };
+
+        page.OnGet();
+
+        Assert.Equal("anthropic", page.ModelListProvider);
+        Assert.True(page.AiProvidersReady);
+    }
+
+    [Fact]
     public async Task An_unknown_default_provider_fails_briefing_and_group_naming_before_any_request()
     {
         using var fixture = Fixture.Create(seedStageArticle: false);
@@ -232,7 +267,7 @@ public sealed class AiProviderSettingsTests
     }
 
     [Fact]
-    public async Task Retry_keeps_the_snapshot_and_reanalysis_uses_current_settings()
+    public async Task Retry_keeps_the_snapshot_reanalysis_uses_current_settings_and_an_unconfigured_snapshot_provider_fails_first()
     {
         using var fixture = Fixture.Create(seedStageArticle: false);
         var db = fixture.Database;
@@ -260,6 +295,24 @@ public sealed class AiProviderSettingsTests
         Assert.Equal(3, reanalysis.Requests.Count);
         Assert.All(reanalysis.Requests, request => Assert.Equal("model-b", request.Body!["model"]!.GetValue<string>()));
 
+        // When the snapshot's provider is no longer configured, the article fails before any request, naming the provider
+        Assert.True(service.QueueReanalysis(1));
+        db.Execute("INSERT INTO article_ai_config(article_id,config_json) VALUES(1,?)", JsonSerializer.Serialize(new AiModelSettings("model-b", "low", DetectionProvider: "anthropic", DetectionModel: "claude-opus-5-5", Revision: 7)));
+        db.Execute("INSERT INTO analysis_responses(article_id,stage_key,status,result_text,updated_utc) VALUES(1,'research','completed',?,?)", Research, DateTimeOffset.UtcNow.ToString("O"));
+        var blocked = StageHandler();
+        Assert.False(await Service(db, config, blocked).AnalyzeOneAsync(1));
+        Assert.Empty(blocked.Requests);
+        var failed = db.Query("SELECT ai_status,ai_error FROM articles WHERE id=1")[0];
+        Assert.Equal("failed", failed["ai_status"]);
+        Assert.Contains("'anthropic'", failed["ai_error"]);
+        Assert.Equal(0, db.ScalarInt("SELECT COUNT(*) FROM article_ai_config WHERE article_id=1"));
+        Assert.Equal(0, db.ScalarInt("SELECT COUNT(*) FROM analysis_responses WHERE article_id=1"));
+
+        // and the next retry uses the current settings
+        service.QueueAnalysis(1);
+        var next = StageHandler(Research, Article, NoDetections);
+        Assert.True(await Service(db, config, next).AnalyzeOneAsync(1));
+        Assert.All(next.Requests, request => Assert.Equal("model-b", request.Body!["model"]!.GetValue<string>()));
     }
 
     [Fact]
@@ -323,6 +376,26 @@ public sealed class AiProviderSettingsTests
         Assert.True(await Service(db, config, handler).AnalyzeOneAsync(1), db.Query("SELECT ai_error FROM articles WHERE id=1")[0]["ai_error"]);
         Assert.Equal(4, handler.Requests.Count);
         Assert.Equal("completed", db.Query("SELECT status FROM analysis_responses WHERE article_id=1 AND stage_key=?", $"{stage}-validation-repair").Single()["status"]);
+    }
+
+    [Fact]
+    public async Task A_detection_repair_reply_that_does_not_validate_is_asked_again_on_retry()
+    {
+        // Given a detection reply outside the contract whose repair is outside it too
+        using var fixture = Fixture.Create(seedStageArticle: false);
+        var db = fixture.Database;
+        var config = Config();
+        new AiModelSettingsService(db, config).Save(new AiModelSettings("fixture-model", "high"));
+        InsertArticle(db, "pending");
+        const string outsideContract = """{"schema_version":"1.1","outcome":"undecided","reason":"r","detections":[],"coverage":[]}""";
+        Assert.False(await Service(db, config, StageHandler(Research, Article, outsideContract, outsideContract)).AnalyzeOneAsync(1));
+        Assert.Equal("failed", db.Query("SELECT status FROM analysis_responses WHERE article_id=1 AND stage_key='detection-generation-validation-repair'").Single()["status"]);
+
+        // When the article is retried, then the detection stage and its repair are asked again, not replayed
+        db.Execute("UPDATE articles SET ai_status='pending' WHERE id=1");
+        var retry = StageHandler(outsideContract, NoDetections);
+        Assert.True(await Service(db, config, retry).AnalyzeOneAsync(1), db.Query("SELECT ai_error FROM articles WHERE id=1")[0]["ai_error"]);
+        Assert.Equal(2, retry.Requests.Count);
     }
 
     [Fact]

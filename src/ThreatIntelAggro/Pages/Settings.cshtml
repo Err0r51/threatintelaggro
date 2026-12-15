@@ -315,8 +315,10 @@
       <label>Provider
         <select asp-for="PriceProviderInput">
           <option value="">Any provider</option>
-          <option value="@AiProviderIds.OpenAI">OpenAI</option>
-          <option value="@AiProviderIds.Local">Local / Self-Hosted</option>
+          @foreach (var provider in AiModelSettings.KnownProviders)
+          {
+            <option value="@provider">@AiProviderIds.DisplayName(provider)</option>
+          }
         </select>
       </label>
       <label>Model or prefix ID
