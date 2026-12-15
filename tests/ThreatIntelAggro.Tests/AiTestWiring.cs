@@ -10,6 +10,14 @@ internal static class AiTestWiring
 
     public static IHttpClientFactory ClientFactory(HttpMessageHandler handler) => new HandlerClientFactory(handler);
 
+    /// <summary>Real HTTP for the live provider checks.</summary>
+    public static IHttpClientFactory LiveClientFactory() => new LiveFactory();
+
+    private sealed class LiveFactory : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => new(new SocketsHttpHandler { AllowAutoRedirect = false }) { Timeout = Timeout.InfiniteTimeSpan };
+    }
+
     public static AiStageRunner Runner(HttpMessageHandler handler, AppDatabase db, IConfiguration config) =>
         new(Registry(handler, config), db, NullLogger<AiStageRunner>.Instance);
 

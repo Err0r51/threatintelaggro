@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -64,6 +66,87 @@ public sealed class LiveProviderTests
             });
             Assert.Equal(rows.Count, posts.Count);
             Console.WriteLine($"OpenAI live: {rows.Count} stages, {posts.Count} POSTs: " + string.Join("; ", rows.Select(x => $"{x["stage_key"]} model={x["actual_model"]} in={x["input_tokens"]} out={x["output_tokens"]}")));
+        }
+        finally
+        {
+            if (Directory.Exists(directory)) Directory.Delete(directory, true);
+        }
+    }
+
+    [LiveFact("AGGRO_LIVE_ANTHROPIC_KEY_FILE")]
+    public async Task Live_anthropic_on_every_stage_analyzes_a_normally_fetched_article()
+    {
+        // Given a real Anthropic key with every stage on Anthropic, and an isolated local database
+        var directory = Path.Combine(Path.GetTempPath(), "AggroLiveTests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var environment = WebApplication.CreateBuilder(new WebApplicationOptions { ContentRootPath = directory }).Environment;
+            using var db = new AppDatabase(environment, directory);
+            db.Initialize();
+            var key = File.ReadAllText(Environment.GetEnvironmentVariable("AGGRO_LIVE_ANTHROPIC_KEY_FILE")!).Trim();
+            var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["AI:Providers:Anthropic:ApiKey"] = key }).Build();
+            new AiModelSettingsService(db, config).Save(new AiModelSettings("claude-opus-5-5", "low", Provider: "anthropic"));
+            db.Execute("INSERT INTO articles(feed_title,title,url,summary,first_seen_utc,ai_status) VALUES(?,?,?,?,?,'pending')",
+                "CISA Alerts", "CISA Adds One Vulnerability to the KEV Catalog", "https://www.cisa.gov/news-events/alerts/2025/01/08/cisa-adds-one-vulnerability-kev-catalog",
+                "CISA added one vulnerability to its Known Exploited Vulnerabilities catalog.", DateTimeOffset.UtcNow.ToString("O"));
+            var registry = new AiProviderRegistry(config, new CountingFactory([], null));
+            var http = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(90) };
+            http.DefaultRequestHeaders.UserAgent.ParseAdd("ThreatIntelAggro/0.1 (+self-hosted research console)");
+            var service = new AnalysisService(http, new SafePublicFetcher(), db, config, NullLogger<AnalysisService>.Instance, new AiModelSettingsService(db, config), new AiStageRunner(registry, db, NullLogger<AiStageRunner>.Instance));
+
+            // When the normally fetched article is analysed
+            var analyzed = await service.AnalyzeOneAsync(1);
+
+            // Then it reaches analyzed, with citations stored and evidence validation applied
+            var article = db.Query("SELECT ai_status,ai_error,content_text,evidence_verified,analysis_json FROM articles WHERE id=1").Single();
+            Assert.True(analyzed, article["ai_error"]);
+            Assert.Equal("analyzed", article["ai_status"]);
+            Assert.False(string.IsNullOrWhiteSpace(article["content_text"]));
+            Assert.Equal("1", article["evidence_verified"]);
+            var rows = db.Query("SELECT stage_key,status,provider,actual_model,input_tokens,output_tokens,search_citations_json FROM analysis_responses WHERE article_id=1");
+            Assert.All(rows, row => Assert.Equal("anthropic", row["provider"]));
+            Assert.NotEqual("[]", rows.Single(x => x["stage_key"] == "research")["search_citations_json"]);
+            Assert.True(db.ScalarInt("SELECT COUNT(*) FROM source_snapshots WHERE article_id=1") > 0);
+            Console.WriteLine("Anthropic live: " + string.Join("; ", rows.Select(x => $"{x["stage_key"]} {x["status"]} model={x["actual_model"]} in={x["input_tokens"]} out={x["output_tokens"]}")) + $"; research citations={rows.Single(x => x["stage_key"] == "research")["search_citations_json"]!.Length} chars");
+        }
+        finally
+        {
+            if (Directory.Exists(directory)) Directory.Delete(directory, true);
+        }
+    }
+
+    [LiveFact("AGGRO_LIVE_ANTHROPIC_KEY_FILE")]
+    public async Task Live_anthropic_accepts_the_evidence_repair_and_kql_repair_schemas()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "AggroLiveTests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var environment = WebApplication.CreateBuilder(new WebApplicationOptions { ContentRootPath = directory }).Environment;
+            using var db = new AppDatabase(environment, directory);
+            db.Initialize();
+            var key = File.ReadAllText(Environment.GetEnvironmentVariable("AGGRO_LIVE_ANTHROPIC_KEY_FILE")!).Trim();
+            var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["AI:Providers:Anthropic:ApiKey"] = key }).Build();
+            var runner = new AiStageRunner(new AiProviderRegistry(config, AiTestWiring.LiveClientFactory()), db, NullLogger<AiStageRunner>.Instance);
+            var evidenceSchema = (JsonObject)typeof(AnalysisService).GetMethod("EvidenceRepairSchema", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.Invoke(null, null)!;
+            // The KQL repair schema as AnalysisService builds it inline.
+            var kqlSchema = JsonNode.Parse("""{"type":"object","additionalProperties":false,"required":["kql"],"properties":{"kql":{"type":"string"}}}""")!.AsObject();
+
+            var evidence = await runner.RunAsync(new AiStageRequest("article-analysis-evidence-repair", "anthropic", "claude-opus-5-5", "low",
+                "Correct only the evidence excerpt citations listed in mismatches. For each, copy an exact contiguous substring from the supplied source content. Keep the same source_id and path. Return only JSON matching the corrections schema.",
+                """{"mismatches":[{"path":"summary.evidence[0]","source_id":"src_article","excerpt":"CISA adds two vulnerabilities"}],"sources":[{"id":"src_article","content":"CISA has added one new vulnerability to its Known Exploited Vulnerabilities Catalog, based on evidence of active exploitation."}]}""")
+            { Schema = evidenceSchema, SchemaName = "evidence_corrections" }, CancellationToken.None);
+            var kql = await runner.RunAsync(new AiStageRequest("kql-repair-0", "anthropic", "claude-opus-5-5", "low",
+                "Repair this Microsoft Defender XDR / Sentinel unified KQL query using the static validation diagnostics. Keep the detection intent and only change what is needed for valid KQL. Return only the corrected query in the required JSON object.",
+                """{"query":"DeviceProcessEvents | wher FileName == 'evil.exe'","diagnostics":[{"message":"Unknown operator 'wher'"}]}""")
+            { Schema = kqlSchema, SchemaName = "kql_repair" }, CancellationToken.None);
+
+            using var corrections = JsonDocument.Parse(evidence.Text);
+            Assert.Equal(JsonValueKind.Array, corrections.RootElement.GetProperty("corrections").ValueKind);
+            using var repaired = JsonDocument.Parse(kql.Text);
+            Assert.Contains("where", repaired.RootElement.GetProperty("kql").GetString());
+            Console.WriteLine($"Anthropic live repairs: evidence={evidence.Text} kql={kql.Text}");
         }
         finally
         {

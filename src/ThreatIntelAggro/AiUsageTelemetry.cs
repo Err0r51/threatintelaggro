@@ -185,7 +185,21 @@ public sealed class AiUsageService(AppDatabase database, IConfiguration? configu
         new(AiProviderIds.OpenAI, "gpt-4o-mini", 0.15m, 0.60m, true, "Built-in estimate", true),
         new(AiProviderIds.OpenAI, "o3", 2.00m, 8.00m, true, "Built-in estimate", true),
         new(AiProviderIds.OpenAI, "o3-mini", 1.10m, 4.40m, true, "Built-in estimate", true),
-        new(AiProviderIds.OpenAI, "o4-mini", 1.10m, 4.40m, true, "Built-in estimate", true)
+        new(AiProviderIds.OpenAI, "o4-mini", 1.10m, 4.40m, true, "Built-in estimate", true),
+        // Anthropic first-party list prices per 1M tokens. A dated snapshot ID matches its base ID by prefix.
+        new(AiProviderIds.Anthropic, "claude-fable-5-2", 8.00m, 40.00m, true, "Built-in estimate", true),
+        new(AiProviderIds.Anthropic, "claude-fable-5-1", 10.00m, 50.00m, true, "Built-in estimate", true),
+        new(AiProviderIds.Anthropic, "claude-fable-5", 10.00m, 50.00m, true, "Built-in estimate", true),
+        new(AiProviderIds.Anthropic, "claude-opus-5-5", 4.00m, 20.00m, true, "Built-in estimate", true),
+        new(AiProviderIds.Anthropic, "claude-opus-5", 5.00m, 25.00m, true, "Built-in estimate", true),
+        new(AiProviderIds.Anthropic, "claude-opus-4-8", 5.00m, 25.00m, true, "Built-in estimate", true),
+        new(AiProviderIds.Anthropic, "claude-opus-4-7", 5.00m, 25.00m, true, "Built-in estimate", true),
+        new(AiProviderIds.Anthropic, "claude-opus-4-6", 5.00m, 25.00m, true, "Built-in estimate", true),
+        new(AiProviderIds.Anthropic, "claude-sonnet-5-5", 2.00m, 10.00m, true, "Built-in estimate", true),
+        new(AiProviderIds.Anthropic, "claude-sonnet-5", 2.00m, 10.00m, true, "Built-in estimate", true),
+        new(AiProviderIds.Anthropic, "claude-sonnet-4-6", 3.00m, 15.00m, true, "Built-in estimate", true),
+        new(AiProviderIds.Anthropic, "claude-haiku-5-5", 0.10m, 0.50m, true, "Built-in estimate; prompts over 100K tokens cost $0.50 / $2.50", true),
+        new(AiProviderIds.Anthropic, "claude-haiku-4-5", 1.00m, 5.00m, true, "Built-in estimate", true)
     ];
 
     public IReadOnlyList<AiModelPrice> ReadCustomPrices()
