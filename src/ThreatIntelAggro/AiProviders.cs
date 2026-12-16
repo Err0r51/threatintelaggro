@@ -368,10 +368,10 @@ public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, 
                 throw new TlpPolicyBlockedException($"Blocked AI stage '{request.StageKey}' for {tlp} data: external cloud provider '{AiProviderIds.DisplayName(request.Provider)}' is not permitted at threshold {policy.AiBlockThreshold}.");
             request = request with { Search = AiSearchMode.None, Tlp = tlp };
         }
-        return request.Persistence is null ? RunOnceAsync(request, ct) : RunPersistedAsync(request, null, 0, ct);
+        return request.Persistence is null ? RunOnceAsync(request, 0, ct) : RunPersistedAsync(request, null, 0, ct);
     }
 
-    private async Task<AiStageResult> RunOnceAsync(AiStageRequest request, CancellationToken ct)
+    private async Task<AiStageResult> RunOnceAsync(AiStageRequest request, int searchAttempt, CancellationToken ct)
     {
         EnsureWithinBudget(request);
         var client = providers.GetChatClient(request.Provider, request.Model);
@@ -387,6 +387,13 @@ public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, 
         var text = OutputText(response, request);
         if (string.IsNullOrWhiteSpace(text))
             throw new AiProviderException($"AI provider '{request.Provider}' returned no output for stage '{request.StageKey}'.", null, string.IsNullOrEmpty(rawBody) ? null : rawBody);
+        // Same rule as stored stages: required search that cannot be forced must show a result, after one retry at most.
+        if (SearchUnforced(request, providers.Capabilities(request.Provider)) && !HasSearchResult(response))
+        {
+            if (searchAttempt > 0) throw new SearchResultMissingException(SearchMissingMessage(request, searchAttempt));
+            log.LogWarning("Provider {Provider} returned no web-search result for stage {Stage}, which requires search; retrying once.", request.Provider, request.StageKey);
+            return await RunOnceAsync(request, searchAttempt + 1, ct);
+        }
         return new AiStageResult(text, ExtractCitations(response), response.ModelId, response.Usage?.InputTokenCount, response.Usage?.OutputTokenCount);
     }
 
@@ -484,8 +491,9 @@ public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, 
             : client.GetResponseAsync(Messages(request), Options(request, maxOutputTokens, background), ct);
 
     // A stream that fails part-way has still been billed for what it used, so that usage is recorded before the failure
-    // is passed on and budget caps count it. The adapter reports usage only once the stream ends, so the counts are read
-    // from the raw message_start and message_delta events received so far.
+    // is passed on and budget caps count it. The updates gathered so far are never aggregated on that path, so the
+    // counts are read from the raw message_start and message_delta events received. A stream that ends without an
+    // error, even before message_delta, needs no such step: the adapter reports message_start's usage as an update.
     private async Task<ChatResponse> StreamAsync(IChatClient client, AiStageRequest request, int maxOutputTokens, CancellationToken ct)
     {
         var updates = new List<ChatResponseUpdate>();
@@ -505,7 +513,7 @@ public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, 
 
     private static ChatResponse PartialUsage(IReadOnlyList<ChatResponseUpdate> updates)
     {
-        long input = 0, output = 0;
+        var usage = new StreamUsage();
         string? model = null;
         foreach (var update in updates)
         {
@@ -514,18 +522,29 @@ public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, 
             if (json.TryGetProperty("message", out var message) && message.ValueKind == JsonValueKind.Object)
             {
                 if (message.TryGetProperty("model", out var id) && id.ValueKind == JsonValueKind.String) model = id.GetString();
-                if (message.TryGetProperty("usage", out var startUsage)) (input, output) = MaxUsage(startUsage, input, output);
+                if (message.TryGetProperty("usage", out var startUsage)) usage = MaxUsage(startUsage, usage);
             }
-            if (json.TryGetProperty("usage", out var deltaUsage)) (input, output) = MaxUsage(deltaUsage, input, output);
+            if (json.TryGetProperty("usage", out var deltaUsage)) usage = MaxUsage(deltaUsage, usage);
         }
-        return new ChatResponse { ModelId = model, Usage = new UsageDetails { InputTokenCount = input, OutputTokenCount = output } };
+        // Input counts the cache writes and reads too, as the adapter does for a stream that ends normally.
+        return new ChatResponse
+        {
+            ModelId = model,
+            Usage = new UsageDetails { InputTokenCount = usage.Input + usage.CacheCreation + usage.CacheRead, OutputTokenCount = usage.Output }
+        };
     }
 
-    private static (long Input, long Output) MaxUsage(JsonElement usage, long input, long output)
+    private readonly record struct StreamUsage(long Input, long CacheCreation, long CacheRead, long Output);
+
+    private static StreamUsage MaxUsage(JsonElement usage, StreamUsage seen)
     {
-        if (usage.ValueKind != JsonValueKind.Object) return (input, output);
+        if (usage.ValueKind != JsonValueKind.Object) return seen;
         static long Read(JsonElement node, string name) => node.TryGetProperty(name, out var value) && value.TryGetInt64(out var count) ? count : 0;
-        return (Math.Max(input, Read(usage, "input_tokens")), Math.Max(output, Read(usage, "output_tokens")));
+        return new StreamUsage(
+            Math.Max(seen.Input, Read(usage, "input_tokens")),
+            Math.Max(seen.CacheCreation, Read(usage, "cache_creation_input_tokens")),
+            Math.Max(seen.CacheRead, Read(usage, "cache_read_input_tokens")),
+            Math.Max(seen.Output, Read(usage, "output_tokens")));
     }
 
     private static Func<CancellationToken, Task<ChatResponse>> ContinuationPoll(IChatClient client, string resumeHandle)
@@ -585,8 +604,7 @@ public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, 
             // a URL; otherwise the stage is retried once, then fails.
             if (SearchUnforced(request, providers.Capabilities(request.Provider)) && !HasSearchResult(response))
             {
-                var missing = $"{AiProviderIds.DisplayName(request.Provider)} returned no web-search result for stage '{stageKey}', which requires search" +
-                    (searchAttempt == 0 ? "; the stage is retried once." : ", again after one retry.");
+                var missing = SearchMissingMessage(request, searchAttempt);
                 db.Execute("UPDATE analysis_responses SET status='failed',error=?,updated_utc=? WHERE article_id=? AND stage_key=?", missing, Now(), articleId, stageKey);
                 throw new SearchResultMissingException(missing);
             }
@@ -640,6 +658,10 @@ public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, 
         return Clean(error, 700, fallback);
     }
 
+    private static string SearchMissingMessage(AiStageRequest request, int searchAttempt) =>
+        $"{AiProviderIds.DisplayName(request.Provider)} returned no web-search result for stage '{request.StageKey}', which requires search" +
+        (searchAttempt == 0 ? "; the stage is retried once." : ", again after one retry.");
+
     private static string NoOutputMessage(string provider) =>
         $"{AiProviderIds.DisplayName(provider)} marked the response complete but returned no output (possibly a refusal or incomplete response).";
 
@@ -681,7 +703,8 @@ public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, 
             Reasoning = ToReasoning(request.Effort),
             AllowBackgroundResponses = background ? true : null
         };
-        if (request.Schema is not null)
+        // Anthropic's schema is set in its raw request.
+        if (request.Schema is not null && request.Provider != AiProviderIds.Anthropic)
             options.ResponseFormat = ChatResponseFormat.ForJsonSchema(JsonSerializer.SerializeToElement(request.Schema), request.SchemaName);
         // Anthropic's search tool is set in its raw request, with a search limit.
         if (request.Search != AiSearchMode.None && capabilities.HostedSearch && request.Provider != AiProviderIds.Anthropic)
@@ -695,7 +718,6 @@ public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, 
             // Effort, output cap, schema and search tool are set in the raw request, so the adapter's own effort mapping
             // and schema transform do not apply.
             options.Reasoning = null;
-            options.ResponseFormat = null;
             options.RawRepresentationFactory = _ => AnthropicRawOptions(request, maxOutputTokens);
         }
         return options;
@@ -779,15 +801,19 @@ public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, 
                     else if (copy["enum"] is JsonArray values && names.Contains("null"))
                     {
                         var others = names.Where(x => x != "null").ToArray();
+                        // null is allowed by the null branch, so an enum that also lists it keeps only the other values.
+                        var nonNull = values.Where(x => x is not null && x.GetValueKind() != JsonValueKind.Null).Select(x => x!.DeepClone()).ToArray();
                         copy.Remove("type");
                         copy.Remove("enum");
-                        copy["anyOf"] = new JsonArray(
-                            new JsonObject
+                        var branches = new JsonArray();
+                        if (nonNull.Length > 0)
+                            branches.Add(new JsonObject
                             {
                                 ["type"] = others.Length == 1 ? others[0] : new JsonArray(others.Select(x => (JsonNode?)x).ToArray()),
-                                ["enum"] = values.DeepClone()
-                            },
-                            new JsonObject { ["type"] = "null" });
+                                ["enum"] = new JsonArray(nonNull)
+                            });
+                        branches.Add(new JsonObject { ["type"] = "null" });
+                        copy["anyOf"] = branches;
                     }
                 }
                 return copy;
@@ -883,8 +909,13 @@ public sealed class AiStageRunner(AiProviderRegistry providers, AppDatabase db, 
         var type = body.ValueKind == JsonValueKind.Object && body.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object &&
             error.TryGetProperty("type", out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
         type = type is { Length: > 0 and <= 64 } && type.All(c => char.IsAsciiLetterOrDigit(c) || c == '_') ? type : "unknown";
-        return new AiProviderException($"{failed}: the provider reported an error during the stream ({type}).", null);
+        return new AiProviderException($"{failed}: the provider reported an error during the stream ({type}).", null, retryable: IsRetryableStreamError(type));
     }
+
+    // Overload, rate-limit, server and timeout errors may pass on a later attempt; a rejected request fails the same way
+    // again. An unknown type stays retryable, as an error without a type always was.
+    private static bool IsRetryableStreamError(string type) =>
+        type is not ("invalid_request_error" or "authentication_error" or "permission_error" or "not_found_error" or "request_too_large" or "billing_error");
 
     private static AiProviderException Compose(string provider, string stage, HttpStatusCode status, string? reason, string? requestId, string? body)
     {

@@ -115,12 +115,13 @@ public sealed class AnthropicProviderTests
     }
 
     [Theory]
-    [InlineData("overloaded_error")]
-    [InlineData("invalid_request_error")]
-    public async Task An_error_event_inside_the_stream_is_reported_by_its_type_without_its_message(string type)
+    [InlineData("overloaded_error", true)]
+    [InlineData("rate_limit_error", true)]
+    [InlineData("invalid_request_error", false)]
+    public async Task An_error_event_inside_the_stream_is_reported_by_its_type_without_its_message(string type, bool retryable)
     {
         using var fixture = Fixture.Create(seedStageArticle: false);
-        var sse = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_fixture\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-opus-5-5\",\"content\":[],\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n" +
+        var sse = MessageStart("\"input_tokens\":1,\"output_tokens\":1") +
             $"event: error\ndata: {{\"type\":\"error\",\"error\":{{\"type\":\"{type}\",\"message\":\"Fixture detail https://internal.example\"}}}}\n\n";
         var (handler, anthropic) = Handler(Enumerable.Range(0, 5).Select(_ => Stream(sse)), []);
 
@@ -128,10 +129,56 @@ public sealed class AnthropicProviderTests
             .RunAsync(new AiStageRequest("briefing-generation", "anthropic", "claude-opus-5-5", "low", "Instructions.", "{}"), CancellationToken.None));
 
         Assert.Equal($"AI provider 'anthropic' request for stage 'briefing-generation' failed: the provider reported an error during the stream ({type}).", error.Message);
+        // Overload and rate-limit errors may pass on a later attempt; a rejected request does not
+        Assert.Equal(retryable, error.Retryable);
         Assert.Single(anthropic);
         // The tokens reported before the error are still recorded
         var usage = fixture.Database.Query("SELECT input_tokens FROM ai_usage_events").Single();
         Assert.Equal("1", usage["input_tokens"]);
+    }
+
+    [Fact]
+    public async Task Cached_input_tokens_count_the_same_in_a_completed_stream_and_one_that_fails_part_way()
+    {
+        // Given the same usage, with cache writes and reads, in a stream that completes and in one that fails after message_start
+        using var fixture = Fixture.Create(seedStageArticle: false);
+        const string usage = "\"input_tokens\":10,\"cache_creation_input_tokens\":100,\"cache_read_input_tokens\":1000,\"output_tokens\":7";
+        var completed = MessageStart(usage) +
+            "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n" +
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Reply\"}}\n\n" +
+            "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n" +
+            $"event: message_delta\ndata: {{\"type\":\"message_delta\",\"delta\":{{\"stop_reason\":\"end_turn\",\"stop_sequence\":null}},\"usage\":{{{usage}}}}}\n\n" +
+            "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+        var failed = MessageStart(usage) + "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n";
+        var (handler, _) = Handler([Stream(completed), Stream(failed)], []);
+        var runner = AiTestWiring.Runner(handler, fixture.Database, BothProviders());
+        var request = new AiStageRequest("briefing-generation", "anthropic", "claude-opus-5-5", "low", "Instructions.", "{}");
+
+        // When both run
+        await runner.RunAsync(request, CancellationToken.None);
+        await Assert.ThrowsAsync<AiProviderException>(() => runner.RunAsync(request, CancellationToken.None));
+
+        // Then both record input as uncached plus cache writes plus cache reads, as the adapter counts a completed stream
+        var events = fixture.Database.Query("SELECT input_tokens,output_tokens FROM ai_usage_events ORDER BY id");
+        Assert.Equal(2, events.Count);
+        Assert.All(events, row => Assert.Equal(("1110", "7"), (row["input_tokens"], row["output_tokens"])));
+    }
+
+    [Fact]
+    public async Task An_unstored_stage_that_requires_search_is_retried_once_then_fails_without_a_search_result()
+    {
+        // Given a stage that is not stored, requires search, and gets two replies without a web-search result
+        using var fixture = Fixture.Create(seedStageArticle: false);
+        var noSearch = WithoutSearchBlocks(CapturedStream(ResearchCapture));
+        var (handler, anthropic) = Handler([Stream(noSearch), Stream(noSearch)], []);
+
+        // When it runs
+        var error = await Assert.ThrowsAnyAsync<InvalidOperationException>(() => AiTestWiring.Runner(handler, fixture.Database, BothProviders())
+            .RunAsync(new AiStageRequest("briefing-generation", "anthropic", "claude-opus-5-5", "low", "Instructions.", "{}") { Search = AiSearchMode.Required }, CancellationToken.None));
+
+        // Then it is asked twice and fails with the same message as a stored stage
+        Assert.Equal(2, anthropic.Count);
+        Assert.Equal("Anthropic returned no web-search result for stage 'briefing-generation', which requires search, again after one retry.", error.Message);
     }
 
     [Fact]
@@ -293,6 +340,10 @@ public sealed class AnthropicProviderTests
         Assert.Equal("failed", row["status"]);
         Assert.Null(row["result_text"]);
         Assert.Contains("no stop reason was received", AiError(fixture.Database));
+        // and the tokens message_start reported are still recorded, although the final usage never arrived
+        var usage = fixture.Database.Query("SELECT stage_key,actual_model,input_tokens FROM ai_usage_events").Single();
+        Assert.Equal(("research", "claude-opus-5-5"), (usage["stage_key"], usage["actual_model"]));
+        Assert.True(long.Parse(usage["input_tokens"]!) > 0);
     }
 
     [Fact]
@@ -359,6 +410,11 @@ public sealed class AnthropicProviderTests
         Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{"anyOf":[{"type":"string","enum":["a","b"]},{"type":"null"}]}"""), rewritten));
         var plainNullable = new JsonObject { ["type"] = new JsonArray("string", "null") };
         Assert.True(JsonNode.DeepEquals(plainNullable, AiStageRunner.AnthropicSchema(plainNullable)));
+        // A nullable enum that also lists null keeps null only in the null branch
+        var enumWithNull = JsonNode.Parse("""{"type":["string","null"],"enum":["a",null]}""")!;
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{"anyOf":[{"type":"string","enum":["a"]},{"type":"null"}]}"""), AiStageRunner.AnthropicSchema(enumWithNull)));
+        var onlyNull = JsonNode.Parse("""{"type":["string","null"],"enum":[null]}""")!;
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{"anyOf":[{"type":"null"}]}"""), AiStageRunner.AnthropicSchema(onlyNull)));
     }
 
     [Fact]
@@ -600,6 +656,9 @@ public sealed class AnthropicProviderTests
         using var capture = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "ProviderCaptures", name + ".json")));
         return capture.RootElement.GetProperty("body").GetString()!;
     }
+
+    private static string MessageStart(string usage) =>
+        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_fixture\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-opus-5-5\",\"content\":[],\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{" + usage + "}}}\n\n";
 
     private static HttpResponseMessage Stream(string sse) => new(HttpStatusCode.OK) { Content = new StringContent(sse, Encoding.UTF8, "text/event-stream") };
 
